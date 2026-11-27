@@ -1,0 +1,132 @@
+# FRIDAY AI
+
+FRIDAY AI (Fault Recovery and Intelligent Defense Assistant) is a Flask,
+SQLAlchemy, NetworkX, and React application for simulated network monitoring,
+failure detection, route failover, recovery verification, alerts, incidents,
+auditing, and analytics.
+
+## Current implementation status
+
+Implemented:
+
+- Secure username/password login with Argon2
+- Flask-Login sessions and account lockout
+- CSRF-protected mutations
+- Administrator and Security Analyst roles
+- Admin and SOC React dashboards
+- Database-backed topology and NetworkX route calculation
+- Device/link creation and topology snapshots
+- Bounded monitoring thread and persisted observations
+- Confirmed-failure incidents with duplicate suppression
+- Simulated backup-route activation
+- Consecutive recovery verification
+- Persisted alerts and incident audit events
+- Socket.IO real-time event delivery
+- Recovery metrics and CSV export
+- Security response headers
+- Disabled real-network adapter boundary
+
+Not implemented:
+
+- Physical SNMP, NETCONF, RESTCONF, or SSH operations
+- Email-based password reset delivery
+- Browser notification permission integration
+- A production reverse-proxy deployment configuration
+
+NetworkX graph changes represent simulation state only. They do not configure
+physical network devices.
+
+## Pristine demonstration topology
+
+- Hosts: `h1`, `h2`
+- Switches: `s1`, `s2`, `s3`, `s4`
+- Primary: `h1 -> s1 -> s2 -> s4 -> h2`
+- Backup: `h1 -> s1 -> s3 -> s4 -> h2`
+
+## Windows PowerShell setup
+
+From the project root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+
+$env:FRIDAY_SECRET_KEY = [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Minimum 0 -Maximum 256 }))
+$env:FRIDAY_DATABASE_URL = "sqlite:///../instance/friday.db"
+$env:FRIDAY_COOKIE_SECURE = "false"
+
+python -m flask --app app init-roles
+python -m flask --app app create-admin
+python -m flask --app app run --host 127.0.0.1 --port 5000
+```
+
+In a second PowerShell:
+
+```powershell
+cd "C:\Users\Meeran pasha\Desktop\FRIDAY-AI\dashboard\frontend"
+npm install
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+Open `http://127.0.0.1:5173/login`.
+
+Set `FRIDAY_COOKIE_SECURE=true` only when serving the application through HTTPS.
+
+## Test
+
+```powershell
+Set-Location "C:\Users\Meeran pasha\Desktop\FRIDAY-AI"
+.\friday_env\Scripts\python.exe -m pytest -q
+
+cd "C:\Users\Meeran pasha\Desktop\FRIDAY-AI\dashboard\frontend"
+npm run build
+```
+
+## API overview
+
+- `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `GET/POST /api/admin/users`
+- `PATCH /api/admin/users/<id>`
+- `GET /api/topology`
+- `POST/PATCH/DELETE /api/topology/devices`
+- `POST/DELETE /api/topology/links`
+- `POST /api/topology/snapshots`
+- `POST /api/simulation/failure`
+- `POST /api/incidents/<id>/verify`
+- `GET /api/incidents`
+- `GET /api/alerts`
+- `POST /api/alerts/<id>/acknowledge`
+- `POST /api/alerts/<id>/resolve`
+- `GET /api/recovery/metrics`
+- `GET /api/recovery/history`
+- `GET /api/analytics/trends`
+- `GET /api/reports/incidents.csv`
+- `GET/POST /api/monitoring/status|start|stop|check`
+
+## Roles
+
+Administrator:
+
+- Full dashboard and topology management
+- User role/status management
+- Monitoring control
+- Failure simulation
+- Audit review
+- Network-mode configuration
+
+Security Analyst:
+
+- Dashboard and topology visibility
+- Incident and alert investigation
+- Alert acknowledgement/resolution
+- Authorized monitoring checks and recovery verification
+- No user or topology mutation permission
+
+## Security
+
+Passwords are hashed with Argon2id. Secrets are provided through environment
+variables and are never stored in frontend code. Mutating API operations require
+a session CSRF token. Backend role checks are independent of React visibility.

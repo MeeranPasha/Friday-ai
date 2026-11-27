@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+
+  --color-bg: #050811;
+  --color-bg-elevated: #09111f;
+  --color-panel: rgba(9, 20, 35, 0.78);
+  --color-cyan: #55d9ff;
+  --color-blue: #4b7cff;
+  --color-teal: #43d7c9;
+  --color-green: #62dfa6;
+  --color-red: #ff5d73;
+  --color-amber: #ffc66d;
+  --color-text: #edfaff;
+  --color-text-muted: #8da6b5;
+  --color-border: rgba(85, 217, 255, 0.18);
+  --shadow-glow: 0 0 32px rgba(85, 217, 255, 0.14);
+
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 22px;
+
+  --font-display: "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", monospace;
+
+  --motion-fast: 160ms;
+  --motion-medium: 280ms;
+  --motion-slow: 600ms;
+}

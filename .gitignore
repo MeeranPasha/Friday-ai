@@ -1,0 +1,9 @@
+.venv/
+friday_env/
+instance/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+dashboard/frontend/node_modules/
+dashboard/frontend/dist/

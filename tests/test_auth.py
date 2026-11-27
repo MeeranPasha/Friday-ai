@@ -1,0 +1,488 @@
+from sqlalchemy import select
+
+from src.app.extensions import db
+from src.app.models import User
+
+
+def login(client, username, password, remember=False):
+    return client.post(
+        "/api/auth/login",
+        json={
+            "username": username,
+            "password": password,
+            "remember": remember,
+        },
+    )
+
+
+def test_valid_login_creates_session(app, client):
+    response = login(client, "admin", "AdminPassword123!")
+    assert response.status_code == 200
+    assert response.json["user"]["role"] == "ADMINISTRATOR"
+    assert response.json["csrf_token"]
+
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json["user"]["username"] == "admin"
+
+
+def test_invalid_login_does_not_create_session(client):
+    response = login(client, "admin", "WrongPassword123!")
+    assert response.status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_password_is_hashed(app):
+    with app.app_context():
+        user = db.session.scalar(select(User).where(User.username == "admin"))
+        assert user.password_hash != "AdminPassword123!"
+        assert user.check_password("AdminPassword123!")
+
+
+def test_admin_can_create_user(app, client):
+    response = login(client, "admin", "AdminPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post(
+        "/api/admin/users",
+        headers={"X-CSRF-Token": token},
+        json={
+            "username": "newanalyst",
+            "email": "newanalyst@example.com",
+            "password": "StrongPassword123!",
+            "role": "SECURITY_ANALYST",
+        },
+    )
+    assert response.status_code == 201
+    assert response.json["user"]["role"] == "SECURITY_ANALYST"
+
+
+def test_analyst_cannot_create_user(client):
+    response = login(client, "analyst", "AnalystPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post(
+        "/api/admin/users",
+        headers={"X-CSRF-Token": token},
+        json={
+            "username": "forbidden",
+            "email": "forbidden@example.com",
+            "password": "StrongPassword123!",
+            "role": "SECURITY_ANALYST",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_analyst_cannot_access_admin_audit(client):
+    login(client, "analyst", "AnalystPassword123!")
+    assert client.get("/api/admin/audit").status_code == 403
+
+
+def test_analyst_can_access_analyst_status(client):
+    login(client, "analyst", "AnalystPassword123!")
+    response = client.get("/api/analyst/status")
+    assert response.status_code == 200
+    assert response.json["mode"] == "SIMULATION"
+
+
+def test_mutation_requires_csrf(client):
+    response = login(client, "admin", "AdminPassword123!")
+    assert response.status_code == 200
+
+    response = client.post(
+        "/api/admin/users",
+        json={
+            "username": "missingcsrf",
+            "email": "missingcsrf@example.com",
+            "password": "StrongPassword123!",
+            "role": "SECURITY_ANALYST",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_logout_clears_session(client):
+    response = login(client, "admin", "AdminPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post("/api/auth/logout", headers={"X-CSRF-Token": token})
+    assert response.status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_admin_can_change_analyst_role_and_status(app, client):
+    response = login(client, "admin", "AdminPassword123!")
+    token = response.json["csrf_token"]
+
+    with app.app_context():
+        analyst = db.session.scalar(select(User).where(User.username == "analyst"))
+        analyst_id = analyst.id
+
+    response = client.patch(
+        f"/api/admin/users/{analyst_id}",
+        headers={"X-CSRF-Token": token},
+        json={"role": "ADMINISTRATOR", "active": False},
+    )
+    assert response.status_code == 200
+    assert response.json["user"]["role"] == "ADMINISTRATOR"
+    assert response.json["user"]["active"] is False
+
+    assert login(client, "analyst", "AnalystPassword123!").status_code in (401, 403)
+
+
+def test_admin_audit_contains_actual_login_events(client):
+    login(client, "admin", "AdminPassword123!")
+    response = client.get("/api/admin/audit")
+    assert response.status_code == 200
+    assert any(event["action"] == "LOGIN" for event in response.json["events"])
+
+
+def test_analyst_cannot_change_roles(client):
+    response = login(client, "analyst", "AnalystPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.patch(
+        "/api/admin/users/1",
+        headers={"X-CSRF-Token": token},
+        json={"active": False},
+    )
+    assert response.status_code == 403
+
+
+def test_admin_dashboard_reports_honest_uninitialized_state(client):
+    response = login(client, "admin", "AdminPassword123!")
+    assert response.status_code == 200
+
+    response = client.get("/api/admin/dashboard")
+    assert response.status_code == 200
+    assert response.json["system"]["network_engine"] == "NOT_INITIALIZED"
+    assert response.json["topology"] is None
+    assert response.json["activity"] == []
+    assert response.json["metrics"]["total_devices"] is None
+
+
+def test_analyst_cannot_access_admin_dashboard(client):
+    login(client, "analyst", "AnalystPassword123!")
+    response = client.get("/api/admin/dashboard")
+    assert response.status_code == 403
+
+
+def test_analyst_dashboard_reports_uninitialized_state(client):
+    login(client, "analyst", "AnalystPassword123!")
+    response = client.get("/api/analyst/dashboard")
+    assert response.status_code == 200
+    assert response.json["system"]["network_health"] == "NOT_INITIALIZED"
+    assert response.json["alerts"] == []
+    assert response.json["incidents"] == []
+
+
+def test_admin_cannot_trigger_admin_only_mutation_as_analyst(client):
+    login(client, "analyst", "AnalystPassword123!")
+    response = client.patch(
+        "/api/admin/users/1",
+        headers={"X-CSRF-Token": "invalid"},
+        json={"active": False},
+    )
+    assert response.status_code == 403
+
+
+def test_default_topology_contains_demo_route(client):
+    login(client, "admin", "AdminPassword123!")
+    response = client.get("/api/topology")
+    assert response.status_code == 200
+    assert len(response.json["devices"]) == 6
+    assert len(response.json["links"]) == 6
+    assert response.json["primary_route"] == ["h1", "s1", "s2", "s4", "h2"]
+
+
+def test_admin_can_create_device_link_and_snapshot(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    response = client.post(
+        "/api/topology/devices",
+        headers={"X-CSRF-Token": token},
+        json={
+            "device_id": "fw1",
+            "name": "Edge Firewall",
+            "device_type": "FIREWALL",
+            "ip_address": "192.168.1.1",
+            "location": "Core",
+        },
+    )
+    assert response.status_code == 201
+
+    response = client.post(
+        "/api/topology/links",
+        headers={"X-CSRF-Token": token},
+        json={"source": "fw1", "target": "s1", "weight": 2},
+    )
+    assert response.status_code == 201
+
+    response = client.post(
+        "/api/topology/snapshots",
+        headers={"X-CSRF-Token": token},
+        json={"name": "Firewall test topology"},
+    )
+    assert response.status_code == 201
+    assert response.json["snapshot"]["name"] == "Firewall test topology"
+
+
+def test_analyst_cannot_mutate_topology(client):
+    response = login(client, "analyst", "AnalystPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post(
+        "/api/topology/devices",
+        headers={"X-CSRF-Token": token},
+        json={"device_id": "x1", "name": "Forbidden", "device_type": "HOST"},
+    )
+    assert response.status_code == 403
+
+
+def test_monitoring_status_and_single_check(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    status = client.get("/api/monitoring/status")
+    assert status.status_code == 200
+    assert status.json["monitoring"]["running"] is False
+
+    check = client.post(
+        "/api/monitoring/check",
+        headers={"X-CSRF-Token": token},
+    )
+    assert check.status_code == 200
+    assert len(check.json["observations"]) == 12
+    assert all(observation["status"] == "HEALTHY" for observation in check.json["observations"])
+
+
+def test_analyst_cannot_start_monitoring(client):
+    response = login(client, "analyst", "AnalystPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post(
+        "/api/monitoring/start",
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 403
+
+
+def test_link_failure_creates_one_confirmed_incident(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    response = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    assert response.status_code == 201
+    assert response.json["incident"]["status"] == "RECOVERING"
+    assert response.json["incident"]["original_route"] == ["h1", "s1", "s2", "s4", "h2"]
+    assert response.json["incident"]["backup_route"] == ["h1", "s1", "s3", "s4", "h2"]
+    assert response.json["incident"]["active_route"] == ["h1", "s1", "s3", "s4", "h2"]
+    assert response.json["incident"]["detection_ms"] is not None
+
+    duplicate = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    assert duplicate.status_code == 200
+    assert duplicate.json["duplicate_suppressed"] is True
+
+    incidents = client.get("/api/incidents")
+    assert incidents.status_code == 200
+    assert len([item for item in incidents.json["incidents"] if item["affected_component_id"] == "s1-s2"]) == 1
+
+
+def test_admin_can_close_confirmed_incident(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "DEVICE", "component_id": "h2"},
+    )
+    assert created.status_code == 201
+    incident_id = created.json["incident"]["id"]
+
+    closed = client.post(
+        f"/api/incidents/{incident_id}/close",
+        headers={"X-CSRF-Token": token},
+    )
+    assert closed.status_code == 200
+    assert closed.json["incident"]["status"] == "INCIDENT_CLOSED"
+
+
+def test_link_failover_can_be_verified(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    incident_id = created.json["incident"]["id"]
+    assert created.status_code == 201
+    assert created.json["incident"]["status"] == "RECOVERING"
+
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers={"X-CSRF-Token": token},
+    )
+    assert verified.status_code == 200
+    assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED"
+    assert verified.json["incident"]["total_recovery_ms"] is not None
+    assert len(verified.json["verification"]) == 3
+    assert all(check["successful"] for check in verified.json["verification"])
+
+
+def test_failed_device_recovery_has_no_active_route(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "DEVICE", "component_id": "h2"},
+    )
+    incident_id = created.json["incident"]["id"]
+    assert created.status_code == 201
+    assert created.json["incident"]["status"] == "RECOVERY_FAILED"
+
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers={"X-CSRF-Token": token},
+    )
+    assert verified.status_code == 200
+    assert verified.json["incident"]["status"] == "RECOVERY_FAILED"
+
+
+def test_recovery_metrics_use_persisted_records(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    incident_id = created.json["incident"]["id"]
+
+    client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers={"X-CSRF-Token": token},
+    )
+
+    metrics = client.get("/api/recovery/metrics")
+    assert metrics.status_code == 200
+    assert metrics.json["successful_recoveries"] == 1
+    assert metrics.json["mttr_ms"] is not None
+    assert metrics.json["mttd_ms"] is not None
+    assert metrics.json["unfinished_incidents"] == 0
+
+
+def test_confirmed_failure_and_recovery_create_actual_alerts(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    incident_id = created.json["incident"]["id"]
+
+    alerts = client.get("/api/alerts")
+    assert alerts.status_code == 200
+    assert any(alert["category"] == "LINK_FAILURE" for alert in alerts.json["alerts"])
+
+    client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers={"X-CSRF-Token": token},
+    )
+    alerts = client.get("/api/alerts")
+    assert any(alert["category"] == "NETWORK_RECOVERED" for alert in alerts.json["alerts"])
+
+    recovered = next(
+        alert for alert in alerts.json["alerts"] if alert["category"] == "NETWORK_RECOVERED"
+    )
+    acknowledged = client.post(
+        f"/api/alerts/{recovered['id']}/acknowledge",
+        headers={"X-CSRF-Token": token},
+    )
+    assert acknowledged.status_code == 200
+    assert acknowledged.json["alert"]["status"] == "ACKNOWLEDGED"
+
+    resolved = client.post(
+        f"/api/alerts/{recovered['id']}/resolve",
+        headers={"X-CSRF-Token": token},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json["alert"]["status"] == "RESOLVED"
+
+
+def test_analytics_and_csv_use_database_records(client):
+    login(client, "admin", "AdminPassword123!")
+
+    trends = client.get("/api/analytics/trends?days=30")
+    assert trends.status_code == 200
+    assert isinstance(trends.json["severity_distribution"], dict)
+    assert isinstance(trends.json["recovery_trends"], dict)
+
+    report = client.get("/api/reports/incidents.csv")
+    assert report.status_code == 200
+    assert report.mimetype == "text/csv"
+    assert "incident_id" in report.text
+
+
+def test_security_headers_are_applied(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert "no-store" in response.headers["Cache-Control"]
+
+
+def test_five_failed_logins_lock_the_account(app, client):
+    for _ in range(5):
+        response = login(client, "admin", "IncorrectPassword123!")
+        assert response.status_code == 401
+
+    with app.app_context():
+        user = db.session.scalar(select(User).where(User.username == "admin"))
+        assert user.is_locked()
+
+
+def test_real_network_mode_is_disabled_by_default(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    token = login_response.json["csrf_token"]
+
+    status = client.get("/api/network-mode")
+    assert status.status_code == 200
+    assert status.json["network_mode"]["mode"] == "SIMULATION"
+    assert status.json["network_mode"]["physical_changes"] is False
+
+    attempt = client.post(
+        "/api/network-mode/real-network",
+        headers={"X-CSRF-Token": token},
+        json={"authorization_confirmed": True},
+    )
+    assert attempt.status_code == 501
+    assert attempt.json["network_mode"]["available"] is False
+
+
+def test_analyst_cannot_change_network_mode(client):
+    response = login(client, "analyst", "AnalystPassword123!")
+    token = response.json["csrf_token"]
+
+    response = client.post(
+        "/api/network-mode/simulation",
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 403
