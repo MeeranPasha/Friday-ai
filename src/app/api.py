@@ -48,6 +48,13 @@ def _network_engine():
     engine = current_app.extensions.get("friday_network_engine")
     if engine is None:
         raise RuntimeError("The NetworkX engine was not initialized during application startup.")
+    if current_app.extensions.get("friday_active_route") is None:
+        engine.refresh()
+        nodes = list(engine.graph().nodes)
+        if len(nodes) >= 2:
+            route = engine.shortest_path(nodes[0], nodes[-1])
+            if route["available"]:
+                current_app.extensions["friday_active_route"] = route["path"]
     return engine
 
 
@@ -63,6 +70,16 @@ def _topology_route(engine, ranked=False):
     if source is None:
         return [] if ranked else {"path": [], "available": False}
     return engine.ranked_paths(source, destination) if ranked else engine.shortest_path(source, destination)
+
+
+def _route_contains_link(route, source, target):
+    return bool(
+        route
+        and any(
+            {route[index], route[index + 1]} == {source, target}
+            for index in range(len(route) - 1)
+        )
+    )
 
 
 def _dashboard_metrics():
@@ -237,6 +254,7 @@ def simulate_failure():
                 "ALERT_GENERATED",
                 "RECOVERING",
                 "RECOVERY_FAILED",
+                "RECOVERY_VERIFIED",
                 "ADMINISTRATOR_INVESTIGATION",
             )),
         )
@@ -283,8 +301,8 @@ def simulate_failure():
 
     engine = _network_engine()
     engine.refresh()
-    original_engine = engine
-    original_route = _topology_route(original_engine)
+    route_endpoints = _topology_endpoints(engine)
+    original_route = _topology_route(engine)
 
     first_ns = time.perf_counter_ns()
     observed_at = utcnow()
@@ -320,6 +338,17 @@ def simulate_failure():
                 )
         if link is None:
             return jsonify({"error": "Link not found"}), 404
+        active_route = current_app.extensions.get("friday_active_route")
+        if not active_route or not all(
+            engine.graph().has_edge(active_route[index], active_route[index + 1])
+            for index in range(len(active_route) - 1)
+        ):
+            active_route = original_route["path"] if original_route["available"] else None
+        if active_route and _route_contains_link(active_route, link.source_id, link.target_id):
+            route_endpoints = (active_route[0], active_route[-1])
+            original_route = {"path": active_route, "available": True}
+        else:
+            route_endpoints = (link.source_id, link.target_id)
         link.status = "FAILURE_CONFIRMED"
         category = "LINK_FAILURE"
         severity = "CRITICAL"
@@ -329,7 +358,12 @@ def simulate_failure():
     engine.refresh()
     recovery_started_ns = confirmed_ns
     route_calculation_started_ns = time.perf_counter_ns()
-    ranked_routes = _topology_route(engine, ranked=True)
+    ranked_routes = (
+        engine.ranked_paths(*route_endpoints)
+        if route_endpoints
+        and all(engine.graph().has_node(node) for node in route_endpoints)
+        else []
+    )
     ranked_routes = ranked_routes if isinstance(ranked_routes, list) else []
     backup_route_calculated_ns = time.perf_counter_ns()
 
@@ -349,6 +383,7 @@ def simulate_failure():
         incident_status = "RECOVERING"
     else:
         incident_status = "RECOVERY_FAILED"
+        current_app.extensions["friday_active_route"] = None
 
     incident = Incident(
         affected_component_type=component_type,

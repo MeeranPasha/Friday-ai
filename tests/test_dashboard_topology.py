@@ -109,7 +109,12 @@ def test_simulated_failure_verification_and_link_restore(app, client):
     )
     assert failed.status_code == 201
     incident_id = failed.json["incident"]["id"]
-    assert "s2" not in failed.json["incident"]["backup_route"]
+    backup_route = failed.json["incident"]["backup_route"]
+    assert backup_route == ["h1", "s1", "s3", "s4", "h2"]
+    assert all(
+        set(pair) != {"s1", "s2"}
+        for pair in zip(backup_route, backup_route[1:])
+    )
 
     verified = client.post(
         f"/api/incidents/{incident_id}/verify",
@@ -118,6 +123,14 @@ def test_simulated_failure_verification_and_link_restore(app, client):
     assert verified.status_code == 200
     assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED"
     assert all(item["successful"] for item in verified.json["verification"])
+
+    duplicate = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": link_id},
+    )
+    assert duplicate.status_code == 200
+    assert duplicate.json["duplicate_suppressed"] is True
 
     restored = client.post(f"/api/topology/links/{link_id}/restore", headers=headers)
     assert restored.status_code == 200
@@ -213,6 +226,54 @@ def test_monitoring_creates_one_measured_incident_after_failure_threshold(app):
         assert incidents[0].detection_ms is not None
         assert incidents[0].backup_route
         assert len(alerts) == 1
+
+
+def test_monitoring_automatically_verifies_failover_and_resolves_failure_alert(app):
+    with app.app_context():
+        service = app.extensions["friday_monitoring"]
+        service.failure_threshold = 1
+        app.config["RECOVERY_SUCCESS_THRESHOLD"] = 2
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link.status = "FAILURE_CONFIRMED"
+        db.session.commit()
+
+        service.check_once()
+        incident = db.session.scalar(
+            select(Incident).where(Incident.affected_component_id == "s1-s2")
+        )
+        assert incident.status == "RECOVERING"
+        assert incident.backup_route == ["h1", "s1", "s3", "s4", "h2"]
+
+        service.check_once()
+
+        db.session.refresh(incident)
+        assert incident.status == "RECOVERY_VERIFIED"
+        assert incident.total_recovery_ms is not None
+        service.check_once()
+        assert len(
+            db.session.scalars(
+                select(Incident).where(Incident.affected_component_id == "s1-s2")
+            ).all()
+        ) == 1
+        graph = app.extensions["friday_network_engine"].graph()
+        assert all(
+            graph.has_edge(first, second)
+            for first, second in zip(incident.active_route, incident.active_route[1:])
+        )
+        assert all(
+            set(pair) != {"s1", "s2"}
+            for pair in zip(incident.active_route, incident.active_route[1:])
+        )
+        alerts = db.session.scalars(
+            select(Alert).where(Alert.incident_id == incident.id)
+        ).all()
+        assert any(alert.category == "LINK_FAILURE" and alert.status == "RESOLVED" for alert in alerts)
+        assert any(alert.category == "NETWORK_RECOVERED" and alert.status == "OPEN" for alert in alerts)
 
 
 def test_analyst_cannot_restore_topology_link(client):

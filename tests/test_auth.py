@@ -26,6 +26,13 @@ def test_valid_login_creates_session(app, client):
     assert me.json["user"]["username"] == "admin"
 
 
+def test_valid_login_accepts_email_address(client):
+    response = login(client, "ADMIN@example.com", "AdminPassword123!")
+    assert response.status_code == 200
+    assert response.json["user"]["username"] == "admin"
+    assert client.get("/api/auth/me").status_code == 200
+
+
 def test_invalid_login_does_not_create_session(client):
     response = login(client, "admin", "WrongPassword123!")
     assert response.status_code == 401

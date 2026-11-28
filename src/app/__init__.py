@@ -141,6 +141,9 @@ def create_app(test_config=None):
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    atexit.register(app.extensions["friday_monitoring"].stop)
+    monitoring = app.extensions["friday_monitoring"]
+    atexit.register(monitoring.stop)
+    if app.config.get("MONITORING_AUTOSTART", True) and not app.testing:
+        monitoring.start()
 
     return app

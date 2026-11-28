@@ -17,6 +17,14 @@
   font-size: 1.2rem;
 }
 
+.topology-simulation-help {
+  max-width: 620px;
+  margin: 5px 0 0;
+  color: var(--color-muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
 .topology-toolbar-actions {
   display: flex;
   flex-wrap: wrap;

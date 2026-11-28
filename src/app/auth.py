@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from flask import Blueprint, current_app, jsonify, request, session
 from flask_login import current_user, login_required, login_user, logout_user
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .extensions import db
 from .models import AuditLog, User, utcnow
@@ -52,23 +52,28 @@ def csrf_guard():
 @auth_bp.post("/login")
 def login():
     payload = json_object()
-    username = payload.get("username", "")
+    identifier = payload.get("username", "")
     password = payload.get("password", "")
     remember = payload.get("remember", False) is True
 
-    if not isinstance(username, str) or not isinstance(password, str):
-        return jsonify({"error": "Username and password are required"}), 400
+    if not isinstance(identifier, str) or not isinstance(password, str):
+        return jsonify({"error": "Username or email and password are required"}), 400
 
-    username = username.strip()
-    if not username or not password:
-        return jsonify({"error": "Username and password are required"}), 400
+    identifier = identifier.strip()
+    if not identifier or not password:
+        return jsonify({"error": "Username or email and password are required"}), 400
 
     ip_address = request.remote_addr or "unknown"
     if ip_login_limited(ip_address):
         return jsonify({"error": "Too many login attempts. Try again later."}), 429
 
     user = db.session.scalar(
-        select(User).where(func.lower(User.username) == username.lower())
+        select(User).where(
+            or_(
+                func.lower(User.username) == identifier.lower(),
+                func.lower(User.email) == identifier.lower(),
+            )
+        )
     )
 
     if (

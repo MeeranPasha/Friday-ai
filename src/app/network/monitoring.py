@@ -9,6 +9,7 @@ from ..models import (
     MonitoringObservation,
     NetworkDevice,
     NetworkLink,
+    RecoveryVerification,
     utcnow,
 )
 from sqlalchemy import select
@@ -76,6 +77,7 @@ class MonitoringService:
         with self.app.app_context():
             observations = []
             confirmed_failures = []
+            recovered_components = []
 
             devices = db.session.scalars(select(NetworkDevice)).all()
             for device in devices:
@@ -83,7 +85,9 @@ class MonitoringService:
                 key = ("DEVICE", device.device_id)
                 status = self._confirm_status(key, status)
                 if status == "FAILED":
-                    confirmed_failures.append(key)
+                    confirmed_failures.append((key[0], key[1], None))
+                else:
+                    recovered_components.append(key)
                 observation = MonitoringObservation(
                     component_type="DEVICE",
                     component_id=device.device_id,
@@ -98,7 +102,11 @@ class MonitoringService:
                 key = ("LINK", f"{link.source_id}-{link.target_id}")
                 status = self._confirm_status(key, status)
                 if status == "FAILED":
-                    confirmed_failures.append(key)
+                    confirmed_failures.append(
+                        (key[0], key[1], (link.source_id, link.target_id))
+                    )
+                else:
+                    recovered_components.append(key)
                 observation = MonitoringObservation(
                     component_type="LINK",
                     component_id=f"{link.source_id}-{link.target_id}",
@@ -107,9 +115,16 @@ class MonitoringService:
                 db.session.add(observation)
                 observations.append(observation)
 
+            for component_type, component_id in recovered_components:
+                self._mark_verified_incidents_closed(component_type, component_id)
             db.session.commit()
-            for component_type, component_id in confirmed_failures:
-                self._record_confirmed_failure(component_type, component_id)
+            for component_type, component_id, route_endpoints in confirmed_failures:
+                self._record_confirmed_failure(
+                    component_type,
+                    component_id,
+                    route_endpoints,
+                )
+            self._advance_recoveries()
             self.last_check_at = observations[-1].observed_at.isoformat() if observations else None
             return [observation.to_dict() for observation in observations]
 
@@ -127,7 +142,7 @@ class MonitoringService:
             return "FAILURE_SUSPECTED"
         return observed_status
 
-    def _record_confirmed_failure(self, component_type, component_id):
+    def _record_confirmed_failure(self, component_type, component_id, route_endpoints=None):
         active_statuses = (
             "FAILURE_SUSPECTED",
             "FAILURE_CONFIRMED",
@@ -142,6 +157,7 @@ class MonitoringService:
                 Incident.affected_component_type == component_type,
                 Incident.affected_component_id == component_id,
                 Incident.status.in_(active_statuses),
+                Incident.incident_closed_at.is_(None),
             )
         )
         if existing:
@@ -149,12 +165,35 @@ class MonitoringService:
 
         engine = self.app.extensions["friday_network_engine"]
         engine.refresh()
-        nodes = list(engine.graph().nodes)
-        original_route = (
-            engine.shortest_path(nodes[0], nodes[-1])
-            if len(nodes) >= 2
-            else {"path": [], "available": False}
-        )
+        previous_route = self.app.extensions.get("friday_active_route")
+        if (
+            component_type == "LINK"
+            and route_endpoints
+            and previous_route
+            and len(previous_route) >= 2
+            and any(
+                {previous_route[index], previous_route[index + 1]}
+                == set(route_endpoints)
+                for index in range(len(previous_route) - 1)
+            )
+        ):
+            route_endpoints = (previous_route[0], previous_route[-1])
+        if route_endpoints is None and previous_route and len(previous_route) >= 2:
+            if all(engine.graph().has_node(node) for node in (previous_route[0], previous_route[-1])):
+                route_endpoints = (previous_route[0], previous_route[-1])
+        if route_endpoints is None:
+            nodes = list(engine.graph().nodes)
+            if len(nodes) >= 2:
+                route_endpoints = (nodes[0], nodes[-1])
+
+        original_route = None
+        if (
+            previous_route
+            and len(previous_route) >= 2
+            and route_endpoints == (previous_route[0], previous_route[-1])
+        ):
+            original_route = previous_route
+
         observed_at, observed_ns = self._first_failure_observed.get(
             (component_type, component_id),
             (utcnow(), time.perf_counter_ns()),
@@ -162,15 +201,15 @@ class MonitoringService:
         confirmed_ns = time.perf_counter_ns()
         route_started_ns = time.perf_counter_ns()
         ranked_routes = (
-            engine.ranked_paths(nodes[0], nodes[-1])
-            if len(nodes) >= 2
+            engine.ranked_paths(*route_endpoints)
+            if route_endpoints
             else []
         )
         route_calculated_ns = time.perf_counter_ns()
         backup_route = ranked_routes[0]["path"] if ranked_routes else None
         active_route = backup_route
         activation_started_ns = time.perf_counter_ns() if backup_route else None
-        self.app.extensions["friday_active_route"] = backup_route
+        self.app.extensions["friday_active_route"] = active_route
         failover_activated_ns = time.perf_counter_ns() if backup_route else None
         incident_status = "RECOVERING" if backup_route else "RECOVERY_FAILED"
 
@@ -181,7 +220,7 @@ class MonitoringService:
             category=category,
             severity="CRITICAL",
             status=incident_status,
-            original_route=original_route["path"] if original_route["available"] else None,
+            original_route=original_route,
             backup_route=backup_route,
             active_route=active_route,
             failure_first_observed_at=observed_at,
@@ -235,6 +274,133 @@ class MonitoringService:
                 "status": incident.status,
             },
         )
+
+    def _mark_verified_incidents_closed(self, component_type, component_id):
+        incidents = db.session.scalars(
+            select(Incident).where(
+                Incident.affected_component_type == component_type,
+                Incident.affected_component_id == component_id,
+                Incident.status == "RECOVERY_VERIFIED",
+                Incident.incident_closed_at.is_(None),
+            )
+        ).all()
+        for incident in incidents:
+            incident.incident_closed_at = utcnow()
+
+    def _advance_recoveries(self):
+        threshold = max(
+            1,
+            int(self.app.config.get("RECOVERY_SUCCESS_THRESHOLD", 3)),
+        )
+        engine = self.app.extensions["friday_network_engine"]
+        engine.refresh()
+        graph = engine.graph()
+        recovering = db.session.scalars(
+            select(Incident).where(Incident.status == "RECOVERING")
+        ).all()
+        verified_ids = []
+
+        for incident in recovering:
+            route = incident.active_route or incident.backup_route
+            successful = bool(
+                route
+                and len(route) >= 2
+                and all(graph.has_node(node) for node in route)
+                and all(
+                    graph.has_edge(route[index], route[index + 1])
+                    for index in range(len(route) - 1)
+                )
+            )
+            incident.recovery_verification_started_ns = (
+                incident.recovery_verification_started_ns or time.perf_counter_ns()
+            )
+            db.session.add(
+                RecoveryVerification(
+                    incident_id=incident.id,
+                    check_number=(
+                        db.session.scalar(
+                            select(RecoveryVerification.check_number)
+                            .where(RecoveryVerification.incident_id == incident.id)
+                            .order_by(RecoveryVerification.check_number.desc())
+                            .limit(1)
+                        )
+                        or 0
+                    ) + 1,
+                    successful=successful,
+                    details=(
+                        "The automatically selected active route is operational."
+                        if successful
+                        else "The active route did not pass the monitoring connectivity check."
+                    ),
+                )
+            )
+            if not successful:
+                continue
+
+            db.session.flush()
+            recent_checks = db.session.scalars(
+                select(RecoveryVerification.successful)
+                .where(RecoveryVerification.incident_id == incident.id)
+                .order_by(RecoveryVerification.id.desc())
+                .limit(threshold)
+            ).all()
+            if len(recent_checks) < threshold or not all(recent_checks):
+                continue
+
+            verified_ns = time.perf_counter_ns()
+            incident.status = "RECOVERY_VERIFIED"
+            incident.recovery_verified_ns = verified_ns
+            incident.recovery_verification_ms = (
+                verified_ns - incident.recovery_verification_started_ns
+            ) / 1_000_000
+            if incident.failure_first_observed_ns:
+                incident.total_recovery_ms = (
+                    verified_ns - incident.failure_first_observed_ns
+                ) / 1_000_000
+
+            for alert in db.session.scalars(
+                select(Alert).where(
+                    Alert.incident_id == incident.id,
+                    Alert.status != "RESOLVED",
+                )
+            ).all():
+                alert.status = "RESOLVED"
+                alert.resolved_at = utcnow()
+            db.session.add(
+                Alert(
+                    incident_id=incident.id,
+                    category="NETWORK_RECOVERED",
+                    severity="RECOVERY",
+                    title="Network recovery verified",
+                    description="Monitoring verified the active failover route across consecutive checks.",
+                    affected_component=incident.affected_component_id,
+                    recommended_action="Review the recovery timeline and close the incident if complete.",
+                    status="OPEN",
+                )
+            )
+            db.session.add(
+                AuditLog(
+                    action="MONITORING_RECOVERY_VERIFIED",
+                    target_type="INCIDENT",
+                    target_id=str(incident.id),
+                    details=f"Monitoring verified recovery for incident {incident.id}",
+                )
+            )
+            verified_ids.append(incident.id)
+
+        if verified_ids:
+            db.session.commit()
+            for incident_id in verified_ids:
+                socketio.emit(
+                    "friday:event",
+                    {
+                        "type": "RECOVERY_UPDATED",
+                        "incident_id": incident_id,
+                        "status": "RECOVERY_VERIFIED",
+                    },
+                )
+        else:
+            db.session.commit()
 
     def _run(self):
         while not self._stop_event.is_set():

@@ -70,9 +70,12 @@ npm install
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Open `http://127.0.0.1:5174/login`. Monitoring is initialized and ready on
-startup; start its background worker from the Monitoring controls when needed.
-Health checks and simulated failures record application state only.
+Open `http://127.0.0.1:5174/login`. Monitoring starts automatically by default;
+set `FRIDAY_MONITORING_AUTOSTART=false` to start it manually from the Monitoring
+controls instead. Confirmed failures generate alerts and use NetworkX to select
+and verify an available failover route automatically. Failure injection, route
+failover, and recovery verification change simulated application state only;
+they do not control physical network devices.
 
 Set `FRIDAY_COOKIE_SECURE=true` only when serving the application through HTTPS.
 

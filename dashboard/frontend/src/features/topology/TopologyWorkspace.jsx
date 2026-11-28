@@ -80,7 +80,7 @@ function DeviceGlyph({ type, size = 42 }) {
 }
 
 export default function TopologyWorkspace({ isAdmin }) {
-  const { csrfToken } = useAuth();
+  const { csrfToken, realtimeEventCount } = useAuth();
   const [topology, setTopology] = useState(null);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState("");
@@ -131,13 +131,17 @@ export default function TopologyWorkspace({ isAdmin }) {
     Promise.all([
       loadTopology(),
       loadIncidents(),
-      isAdmin ? loadSnapshots() : Promise.resolve(),
     ]).catch((loadError) => {
       if (active) setError(loadError.message);
     });
     return () => {
       active = false;
     };
+  }, [realtimeEventCount]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    loadSnapshots().catch((loadError) => setError(loadError.message));
   }, [isAdmin]);
 
   const selectedDevice = selected?.type === "DEVICE"
@@ -565,6 +569,10 @@ export default function TopologyWorkspace({ isAdmin }) {
         <div>
           <p className="dashboard-kicker">FRIDAY AI / NETWORK DESIGNER</p>
           <h2>Topology Builder</h2>
+          <p className="topology-simulation-help">
+            Monitoring detects repeated failures and verifies available alternate routes automatically.
+            Edit devices and links in the properties panel; all failure and recovery actions are simulations.
+          </p>
         </div>
         <div className="topology-toolbar-actions">
           {isAdmin && (
