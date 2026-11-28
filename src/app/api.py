@@ -68,7 +68,7 @@ def _topology_route(engine, ranked=False):
 def _dashboard_metrics():
     devices = db.session.scalars(select(NetworkDevice.status)).all()
     links = db.session.scalars(select(NetworkLink.status)).all()
-    incidents = db.session.scalars(
+    incidents = db.session.execute(
         select(Incident.status, Incident.detection_ms, Incident.total_recovery_ms)
     ).all()
     open_alerts = db.session.scalar(
@@ -1067,7 +1067,6 @@ def update_topology_link(link_id):
 def reset_topology():
     db.session.execute(delete(NetworkLink))
     db.session.execute(delete(NetworkDevice))
-    db.session.execute(delete(TopologySnapshot))
     db.session.commit()
     _network_engine().refresh()
     current_app.extensions["friday_active_route"] = None

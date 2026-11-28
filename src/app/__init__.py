@@ -32,7 +32,18 @@ def create_app(test_config=None):
             app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 
     if not app.config.get("SECRET_KEY"):
-        app.config["SECRET_KEY"] = os.getenv("FRIDAY_SECRET_KEY") or secrets.token_hex(32)
+        secret_path = os.path.join(app.instance_path, "friday.secret")
+        os.makedirs(app.instance_path, exist_ok=True)
+        try:
+            with open(secret_path, "r", encoding="ascii") as secret_file:
+                persisted_secret = secret_file.read().strip()
+        except FileNotFoundError:
+            persisted_secret = ""
+        if not persisted_secret:
+            persisted_secret = secrets.token_hex(32)
+            with open(secret_path, "w", encoding="ascii") as secret_file:
+                secret_file.write(persisted_secret)
+        app.config["SECRET_KEY"] = os.getenv("FRIDAY_SECRET_KEY") or persisted_secret
         app.config["DEVELOPMENT_SECRET_KEY"] = not bool(os.getenv("FRIDAY_SECRET_KEY"))
 
     db.init_app(app)

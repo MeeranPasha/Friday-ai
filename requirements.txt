@@ -3,4 +3,4 @@ Flask-SQLAlchemy==3.1.1
 Flask-Login==0.6.3
 argon2-cffi==25.1.0
 pytest==9.0.2
-Flask-SocketIO==5.5.1
+Flask-SocketIO==5.7.2

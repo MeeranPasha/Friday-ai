@@ -92,6 +92,10 @@ export default function TopologyWorkspace({ isAdmin }) {
     source: "", target: "", weight: "1", connection_type: "ETHERNET",
     source_interface: "Ethernet0/1", target_interface: "Ethernet0/1", bandwidth: "1 Gbps",
   });
+  const [linkEditForm, setLinkEditForm] = useState({
+    weight: "1", connection_type: "ETHERNET", source_interface: "", target_interface: "",
+    bandwidth: "", latency_ms: "", packet_loss: "", administrative_state: "UP",
+  });
   const [failureLinkId, setFailureLinkId] = useState("");
   const [incidents, setIncidents] = useState([]);
   const [activeIncidentId, setActiveIncidentId] = useState("");
@@ -154,6 +158,20 @@ export default function TopologyWorkspace({ isAdmin }) {
     });
   }, [selectedDevice?.id, selectedDevice?.name, selectedDevice?.device_type, selectedDevice?.ip_address, selectedDevice?.location, selectedDevice?.properties]);
 
+  useEffect(() => {
+    if (!selectedLink) return;
+    setLinkEditForm({
+      weight: String(selectedLink.weight),
+      connection_type: selectedLink.connection_type || "ETHERNET",
+      source_interface: selectedLink.source_interface || "",
+      target_interface: selectedLink.target_interface || "",
+      bandwidth: selectedLink.bandwidth || "",
+      latency_ms: selectedLink.latency_ms === null || selectedLink.latency_ms === undefined ? "" : String(selectedLink.latency_ms),
+      packet_loss: selectedLink.packet_loss === null || selectedLink.packet_loss === undefined ? "" : String(selectedLink.packet_loss),
+      administrative_state: selectedLink.administrative_state || "UP",
+    });
+  }, [selectedLink?.id]);
+
   const nodes = useMemo(() => (topology?.devices || []).map((device, index) => ({
     id: device.device_id,
     position: {
@@ -180,6 +198,8 @@ export default function TopologyWorkspace({ isAdmin }) {
     target: link.target,
     label: `w ${link.weight}`,
     type: "straight",
+    interactionWidth: 24,
+    style: { strokeWidth: 2, cursor: "pointer" },
     animated: link.status === "RECOVERING",
     markerEnd: { type: MarkerType.ArrowClosed },
     className: `topology-edge topology-edge-${link.status.toLowerCase()}`,
@@ -314,6 +334,35 @@ export default function TopologyWorkspace({ isAdmin }) {
     }
   }
 
+  async function updateSelectedLink(event) {
+    event.preventDefault();
+    if (!selectedLink) return;
+    clearMessages();
+    setBusy(true);
+    try {
+      await requestJson(`/api/topology/links/${selectedLink.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify({
+          weight: Number(linkEditForm.weight),
+          connection_type: linkEditForm.connection_type,
+          source_interface: linkEditForm.source_interface,
+          target_interface: linkEditForm.target_interface,
+          bandwidth: linkEditForm.bandwidth,
+          latency_ms: linkEditForm.latency_ms === "" ? null : Number(linkEditForm.latency_ms),
+          packet_loss: linkEditForm.packet_loss === "" ? null : Number(linkEditForm.packet_loss),
+          administrative_state: linkEditForm.administrative_state,
+        }),
+      });
+      setNotice("Link properties updated.");
+      await loadTopology();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveSnapshot() {
     clearMessages();
     setBusy(true);
@@ -402,7 +451,7 @@ export default function TopologyWorkspace({ isAdmin }) {
   }
 
   async function resetTopology() {
-    if (!window.confirm("Reset the entire topology? This removes all devices, links, and saved snapshots.")) return;
+    if (!window.confirm("Reset the entire topology? This removes all devices and links while preserving saved snapshots.")) return;
     clearMessages();
     setBusy(true);
     try {
@@ -562,12 +611,15 @@ export default function TopologyWorkspace({ isAdmin }) {
                         clearMessages();
                         setBusy(true);
                         try {
-                          const count = (topology?.devices || []).length + 1;
+                          const existingIds = new Set((topology?.devices || []).map((device) => device.device_id));
+                          let count = (topology?.devices || []).length + 1;
+                          let deviceId = `${type.toLowerCase()}-${count}`;
+                          while (existingIds.has(deviceId)) deviceId = `${type.toLowerCase()}-${++count}`;
                           await requestJson("/api/topology/devices", {
                             method: "POST",
                             headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
                             body: JSON.stringify({
-                              device_id: `${type.toLowerCase()}-${count}`,
+                              device_id: deviceId,
                               name: `${label} ${count}`,
                               device_type: type,
                               position: { x: 100 + ((count % 5) * 150), y: 90 + ((count % 3) * 130) },
@@ -616,13 +668,13 @@ export default function TopologyWorkspace({ isAdmin }) {
               fitView
               nodesConnectable={isAdmin}
               elementsSelectable
-              onNodesChange={(changes) => setGraphNodes((current) => changes.reduce((nodes, change) => {
+              onNodesChange={(changes) => setGraphNodes((current) => (Array.isArray(changes) ? changes : []).reduce((nodes, change) => {
                 if (change.type === "remove") return nodes.filter((node) => node.id !== change.id);
                 if (change.type === "position" && change.position) return nodes.map((node) => node.id === change.id ? { ...node, position: change.position } : node);
                 if (change.type === "select") return nodes.map((node) => node.id === change.id ? { ...node, selected: change.selected } : node);
                 return nodes;
               }, current))}
-              onEdgesChange={(changes) => setGraphEdges((current) => changes.reduce((edges, change) => {
+              onEdgesChange={(changes) => setGraphEdges((current) => (Array.isArray(changes) ? changes : []).reduce((edges, change) => {
                 if (change.type === "remove") return edges.filter((edge) => edge.id !== change.id);
                 if (change.type === "select") return edges.map((edge) => edge.id === change.id ? { ...edge, selected: change.selected } : edge);
                 return edges;
@@ -686,12 +738,33 @@ export default function TopologyWorkspace({ isAdmin }) {
                 ip_address: `Weight ${selectedLink.weight}`,
               }} />
               {isAdmin && (
-                <div className="topology-form">
+                <form className="topology-form" onSubmit={updateSelectedLink}>
+                  <label htmlFor="edit-link-weight">Route weight</label>
+                  <input id="edit-link-weight" type="number" min="1" max="10000" value={linkEditForm.weight} onChange={(event) => setLinkEditForm({ ...linkEditForm, weight: event.target.value })} required />
+                  <label htmlFor="edit-link-type">Connection type</label>
+                  <select id="edit-link-type" value={linkEditForm.connection_type} onChange={(event) => setLinkEditForm({ ...linkEditForm, connection_type: event.target.value })}>
+                    <option value="ETHERNET">Ethernet</option><option value="GIGABIT_ETHERNET">Gigabit Ethernet</option><option value="FIBER">Fiber optic</option><option value="SERIAL">Serial</option><option value="WIRELESS">Wireless</option><option value="CONSOLE">Console</option>
+                  </select>
+                  <label htmlFor="edit-link-source-interface">Source interface</label>
+                  <input id="edit-link-source-interface" value={linkEditForm.source_interface} onChange={(event) => setLinkEditForm({ ...linkEditForm, source_interface: event.target.value })} />
+                  <label htmlFor="edit-link-target-interface">Target interface</label>
+                  <input id="edit-link-target-interface" value={linkEditForm.target_interface} onChange={(event) => setLinkEditForm({ ...linkEditForm, target_interface: event.target.value })} />
+                  <label htmlFor="edit-link-bandwidth">Bandwidth</label>
+                  <input id="edit-link-bandwidth" value={linkEditForm.bandwidth} onChange={(event) => setLinkEditForm({ ...linkEditForm, bandwidth: event.target.value })} />
+                  <label htmlFor="edit-link-latency">Latency (ms)</label>
+                  <input id="edit-link-latency" type="number" min="0" step="0.1" value={linkEditForm.latency_ms} onChange={(event) => setLinkEditForm({ ...linkEditForm, latency_ms: event.target.value })} />
+                  <label htmlFor="edit-link-loss">Packet loss (%)</label>
+                  <input id="edit-link-loss" type="number" min="0" max="100" step="0.1" value={linkEditForm.packet_loss} onChange={(event) => setLinkEditForm({ ...linkEditForm, packet_loss: event.target.value })} />
+                  <label htmlFor="edit-link-state">Administrative state</label>
+                  <select id="edit-link-state" value={linkEditForm.administrative_state} onChange={(event) => setLinkEditForm({ ...linkEditForm, administrative_state: event.target.value })}>
+                    <option value="UP">Up</option><option value="DOWN">Down</option><option value="SHUTDOWN">Shutdown</option>
+                  </select>
+                  <button type="submit" disabled={busy}>Save link</button>
                   {selectedLink.status === "FAILURE_CONFIRMED" && (
                     <button type="button" onClick={restoreSelectedLink} disabled={busy}>Restore simulated link</button>
                   )}
                   <button type="button" className="danger-button" onClick={deleteSelectedLink} disabled={busy}>Remove link</button>
-                </div>
+                </form>
               )}
               <button type="button" className="secondary-button" onClick={() => setSelected(null)}>Clear selection</button>
             </section>
@@ -776,7 +849,7 @@ export default function TopologyWorkspace({ isAdmin }) {
       <div className="topology-statusbar" role="status">
         <span>{topology?.devices?.length ?? 0} Devices</span>
         <span>{topology?.links?.length ?? 0} Links</span>
-        <span>Selected: {selectedDevice?.name || selectedLink?.source + " — " + selectedLink?.target || "None"}</span>
+        <span>Selected: {selectedDevice?.name || (selectedLink ? `${selectedLink.source} — ${selectedLink.target}` : "None")}</span>
         <span>Network: {topology?.devices?.length ? "CONFIGURED" : "EMPTY"}</span>
         <span>Simulation: READY</span>
         <span>{busy ? "Working…" : "No unsaved changes"}</span>

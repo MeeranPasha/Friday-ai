@@ -196,6 +196,11 @@
   stroke: var(--color-red);
 }
 
+.topology-workspace .react-flow__edge-text,
+.topology-workspace .react-flow__edge-textbg {
+  pointer-events: none;
+}
+
 .topology-control-panel {
   display: grid;
   gap: 10px;
