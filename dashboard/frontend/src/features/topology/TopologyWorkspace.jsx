@@ -149,74 +149,74 @@ export default function TopologyWorkspace({ isAdmin }) {
       } else {
         setError(`Snapshot saved: ${data.snapshot.name}`);
       }
-
-      async function simulateLinkFailure() {
-        if (!failureLink) {
-          setError("Select a link to fail.");
-          return;
-        }
-        setError("");
-        setSaving(true);
-        try {
-          const response = await fetch("/api/simulation/failure", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRF-Token": csrfToken,
-            },
-            credentials: "include",
-            body: JSON.stringify({
-              component_type: "LINK",
-              component_id: failureLink,
-            }),
-          });
-          const data = await response.json();
-          if (!response.ok) {
-            setError(data.error || "Unable to simulate failure.");
-            return;
-          }
-          setError(
-            data.duplicate_suppressed
-              ? "An incident is already active for this link."
-              : `Failure detected: incident ${data.incident.id} confirmed.`,
-          );
-          setActiveIncidentId(data.incident.id);
-          await loadTopology();
-        } catch {
-          setError("Failure simulation unavailable.");
-        } finally {
-          setSaving(false);
-        }
-
-        async function verifyRecovery() {
-          if (!activeIncidentId) {
-            setError("No active incident is available to verify.");
-            return;
-          }
-          setError("");
-          setSaving(true);
-          try {
-            const response = await fetch(`/api/incidents/${activeIncidentId}/verify`, {
-              method: "POST",
-              headers: { "X-CSRF-Token": csrfToken },
-              credentials: "include",
-            });
-            const data = await response.json();
-            if (!response.ok) {
-              setError(data.error || "Unable to verify recovery.");
-              return;
-            }
-            setError(`Recovery status: ${data.incident.status}`);
-            await loadTopology();
-          } catch {
-            setError("Recovery verification unavailable.");
-          } finally {
-            setSaving(false);
-          }
-        }
-      }
     } catch {
       setError("Snapshot service unavailable.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function simulateLinkFailure() {
+    if (!failureLink) {
+      setError("Select a link to fail.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      const response = await fetch("/api/simulation/failure", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          component_type: "LINK",
+          component_id: failureLink,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || "Unable to simulate failure.");
+        return;
+      }
+      setError(
+        data.duplicate_suppressed
+          ? "An incident is already active for this link."
+          : `Failure detected: incident ${data.incident.id} confirmed.`,
+      );
+      setActiveIncidentId(data.incident.id);
+      await loadTopology();
+    } catch {
+      setError("Failure simulation unavailable.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function verifyRecovery() {
+    if (!activeIncidentId) {
+      setError("No active incident is available to verify.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/incidents/${activeIncidentId}/verify`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+        credentials: "include",
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || "Unable to verify recovery.");
+        return;
+      }
+      setError(`Recovery status: ${data.incident.status}`);
+      await loadTopology();
+    } catch {
+      setError("Recovery verification unavailable.");
     } finally {
       setSaving(false);
     }
@@ -267,7 +267,6 @@ export default function TopologyWorkspace({ isAdmin }) {
               fitView
               nodesConnectable={false}
               elementsSelectable
-              proOptions={{ hideAttribution: true }}
             >
               <Background gap={24} size={1} />
               <Controls showInteractive={false} />
