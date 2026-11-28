@@ -6,7 +6,7 @@ import csv
 
 from flask import Blueprint, current_app, jsonify, Response
 from flask_login import current_user, login_required
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from .extensions import db, socketio
 from .models import (
@@ -22,11 +22,92 @@ from .models import (
     User,
     utcnow,
 )
-from .network import NetworkEngine
 from .auth import require_csrf
 
 
 api_bp = Blueprint("api", __name__)
+
+FAILED_COMPONENT_STATES = (
+    "OFFLINE",
+    "FAILED",
+    "FAILURE_CONFIRMED",
+    "RECOVERY_FAILED",
+    "UNRESOLVED",
+)
+ACTIVE_INCIDENT_STATES = (
+    "FAILURE_SUSPECTED",
+    "FAILURE_CONFIRMED",
+    "ALERT_GENERATED",
+    "RECOVERING",
+    "RECOVERY_FAILED",
+    "ADMINISTRATOR_INVESTIGATION",
+)
+
+
+def _network_engine():
+    engine = current_app.extensions.get("friday_network_engine")
+    if engine is None:
+        raise RuntimeError("The NetworkX engine was not initialized during application startup.")
+    return engine
+
+
+def _topology_endpoints(engine):
+    nodes = list(engine.graph().nodes)
+    if len(nodes) < 2:
+        return None, None
+    return nodes[0], nodes[-1]
+
+
+def _topology_route(engine, ranked=False):
+    source, destination = _topology_endpoints(engine)
+    if source is None:
+        return [] if ranked else {"path": [], "available": False}
+    return engine.ranked_paths(source, destination) if ranked else engine.shortest_path(source, destination)
+
+
+def _dashboard_metrics():
+    devices = db.session.scalars(select(NetworkDevice.status)).all()
+    links = db.session.scalars(select(NetworkLink.status)).all()
+    incidents = db.session.scalars(
+        select(Incident.status, Incident.detection_ms, Incident.total_recovery_ms)
+    ).all()
+    open_alerts = db.session.scalar(
+        select(func.count(Alert.id)).where(Alert.status != "RESOLVED")
+    ) or 0
+
+    def average(values):
+        measured = [value for value in values if value is not None]
+        return round(sum(measured) / len(measured), 3) if measured else None
+
+    completed_recoveries = sum(
+        status in ("RECOVERY_VERIFIED", "RECOVERY_FAILED")
+        for status, _, _ in incidents
+    )
+    successful_recoveries = sum(status == "RECOVERY_VERIFIED" for status, _, _ in incidents)
+    return {
+        "total_devices": len(devices),
+        "online_devices": sum(status not in FAILED_COMPONENT_STATES for status in devices),
+        "offline_devices": sum(status in FAILED_COMPONENT_STATES for status in devices),
+        "total_links": len(links),
+        "active_links": sum(status not in FAILED_COMPONENT_STATES for status in links),
+        "failed_links": sum(status in FAILED_COMPONENT_STATES for status in links),
+        "active_incidents": sum(status in ACTIVE_INCIDENT_STATES for status, _, _ in incidents),
+        "successful_recoveries": successful_recoveries,
+        "failed_recoveries": sum(status == "RECOVERY_FAILED" for status, _, _ in incidents),
+        "average_recovery_ms": average(
+            duration for status, _, duration in incidents if status == "RECOVERY_VERIFIED"
+        ),
+        "mttd_ms": average(detection for _, detection, _ in incidents),
+        "mttr_ms": average(
+            duration for status, _, duration in incidents if status == "RECOVERY_VERIFIED"
+        ),
+        "recovery_success_rate": (
+            round(successful_recoveries / completed_recoveries * 100, 2)
+            if completed_recoveries
+            else None
+        ),
+        "open_alerts": open_alerts,
+    }
 
 
 @api_bp.before_request
@@ -107,7 +188,10 @@ def monitoring_start():
 @roles_required("ADMINISTRATOR")
 def monitoring_stop():
     service = current_app.extensions["friday_monitoring"]
-    service.stop()
+    try:
+        service.stop()
+    except TimeoutError as error:
+        return jsonify({"error": str(error), "monitoring": service.status()}), 503
     return jsonify({"stopped": True, "monitoring": service.status()}), 200
 
 
@@ -132,6 +216,14 @@ def simulate_failure():
     component_id = str(payload.get("component_id", "")).strip()
     if component_type not in ("DEVICE", "LINK"):
         return jsonify({"error": "Component type must be DEVICE or LINK"}), 400
+    requested_link_id = payload.get("link_id")
+    if component_type == "LINK" and requested_link_id is not None:
+        if not isinstance(requested_link_id, int) or isinstance(requested_link_id, bool):
+            return jsonify({"error": "Link ID must be an integer"}), 400
+        requested_link = db.session.get(NetworkLink, requested_link_id)
+        if requested_link is None:
+            return jsonify({"error": "Link not found"}), 404
+        component_id = f"{requested_link.source_id}-{requested_link.target_id}"
     if not component_id:
         return jsonify({"error": "Component ID is required"}), 400
 
@@ -152,8 +244,10 @@ def simulate_failure():
     if existing:
         return jsonify({"incident": existing.to_dict(), "duplicate_suppressed": True}), 200
 
-    original_engine = NetworkEngine()
-    original_route = original_engine.shortest_path("h1", "h2")
+    engine = _network_engine()
+    engine.refresh()
+    original_engine = engine
+    original_route = _topology_route(original_engine)
 
     first_ns = time.perf_counter_ns()
     observed_at = utcnow()
@@ -168,22 +262,25 @@ def simulate_failure():
         category = "DEVICE_OFFLINE"
         severity = "CRITICAL"
     else:
-        source, separator, target = component_id.partition("-")
-        if not separator:
-            return jsonify({"error": "Link ID must use source-target format"}), 400
-        link = db.session.scalar(
-            select(NetworkLink).where(
-                NetworkLink.source_id == source,
-                NetworkLink.target_id == target,
-            )
-        )
-        if link is None:
+        if requested_link_id is not None:
+            link = requested_link
+        else:
+            source, separator, target = component_id.partition("-")
+            if not separator:
+                return jsonify({"error": "Link ID must use source-target format"}), 400
             link = db.session.scalar(
                 select(NetworkLink).where(
-                    NetworkLink.source_id == target,
-                    NetworkLink.target_id == source,
+                    NetworkLink.source_id == source,
+                    NetworkLink.target_id == target,
                 )
             )
+            if link is None:
+                link = db.session.scalar(
+                    select(NetworkLink).where(
+                        NetworkLink.source_id == target,
+                        NetworkLink.target_id == source,
+                    )
+                )
         if link is None:
             return jsonify({"error": "Link not found"}), 404
         link.status = "FAILURE_CONFIRMED"
@@ -192,10 +289,11 @@ def simulate_failure():
 
     confirmed_ns = time.perf_counter_ns()
 
-    failover_engine = NetworkEngine()
+    engine.refresh()
     recovery_started_ns = confirmed_ns
     route_calculation_started_ns = time.perf_counter_ns()
-    ranked_routes = failover_engine.ranked_paths("h1", "h2")
+    ranked_routes = _topology_route(engine, ranked=True)
+    ranked_routes = ranked_routes if isinstance(ranked_routes, list) else []
     backup_route_calculated_ns = time.perf_counter_ns()
 
     backup_route = ranked_routes[0]["path"] if ranked_routes else None
@@ -301,7 +399,7 @@ def close_incident(incident_id):
     incident = db.session.get(Incident, incident_id)
     if incident is None:
         return jsonify({"error": "Incident not found"}), 404
-    if incident.status not in ("RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED"):
+    if incident.status not in ("RECOVERING", "RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED"):
         return jsonify({"error": "Incident cannot be closed from its current state"}), 409
     incident.status = "INCIDENT_CLOSED"
     incident.incident_closed_at = utcnow()
@@ -330,7 +428,7 @@ def verify_recovery(incident_id):
     consecutive_successes = 0
     records = []
 
-    engine = NetworkEngine()
+    engine = _network_engine()
     engine.refresh()
     graph = engine.graph()
 
@@ -681,10 +779,12 @@ def get_topology():
         select(NetworkDevice).order_by(NetworkDevice.device_id)
     ).all()
     links = db.session.scalars(select(NetworkLink).order_by(NetworkLink.id)).all()
-    engine = NetworkEngine()
+    engine = _network_engine()
+    engine.refresh()
 
-    primary = engine.shortest_path("h1", "h2")
-    routes = engine.all_paths("h1", "h2")
+    source, destination = _topology_endpoints(engine)
+    primary = engine.shortest_path(source, destination) if source else {"path": [], "available": False}
+    routes = engine.all_paths(source, destination) if source else {"paths": [], "available": False}
 
     return jsonify(
         {
@@ -712,15 +812,28 @@ def create_topology_device():
     device_type = str(payload.get("device_type", "")).strip().upper()
     ip_address = payload.get("ip_address")
     location = payload.get("location")
+    position = payload.get("position")
+    properties = payload.get("properties")
 
     if not 1 <= len(device_id) <= 80:
         return jsonify({"error": "Device ID must contain 1 to 80 characters"}), 400
     if not 1 <= len(name) <= 120:
         return jsonify({"error": "Device name must contain 1 to 120 characters"}), 400
-    if device_type not in ("HOST", "SERVER", "SWITCH", "ROUTER", "FIREWALL", "ACCESS_POINT"):
+    if device_type not in (
+        "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
+        "SWITCH","L3_SWITCH","CORE_SWITCH","DISTRIBUTION_SWITCH","ACCESS_SWITCH","HUB","BRIDGE","ROUTER","CORE_ROUTER","EDGE_ROUTER","WIRELESS_ROUTER","GATEWAY",
+        "FIREWALL","NGFW","IDS","IPS","VPN_GATEWAY","SECURITY_APPLIANCE","LOAD_BALANCER","ACCESS_POINT","WIRELESS_CONTROLLER","SMARTPHONE","TABLET","WIRELESS_LAPTOP",
+        "CLOUD","INTERNET","ISP","MODEM","NAS","DATACENTRE","VIRTUAL_MACHINE","CONTAINER_HOST","CUSTOM"
+    ):
         return jsonify({"error": "Unsupported device type"}), 400
     if db.session.scalar(select(NetworkDevice).where(NetworkDevice.device_id == device_id)):
         return jsonify({"error": "Device ID already exists"}), 409
+    position_x = position.get("x", 0) if isinstance(position, dict) else 0
+    position_y = position.get("y", 0) if isinstance(position, dict) else 0
+    if not isinstance(position_x, (int, float)) or not isinstance(position_y, (int, float)):
+        return jsonify({"error": "Position must contain numeric x and y values"}), 400
+    if properties is not None and not isinstance(properties, dict):
+        return jsonify({"error": "Device properties must be a JSON object"}), 400
 
     device = NetworkDevice(
         device_id=device_id,
@@ -728,6 +841,9 @@ def create_topology_device():
         device_type=device_type,
         ip_address=str(ip_address).strip() if ip_address else None,
         location=str(location).strip() if location else None,
+        position_x=float(position_x),
+        position_y=float(position_y),
+        properties=properties or {},
         status="HEALTHY",
     )
     db.session.add(device)
@@ -742,6 +858,7 @@ def create_topology_device():
         )
     )
     db.session.commit()
+    _network_engine().refresh()
     return jsonify({"device": device.to_dict()}), 201
 
 
@@ -765,13 +882,28 @@ def update_topology_device(device_database_id):
         device.name = name
     if "device_type" in payload:
         device_type = str(payload["device_type"]).strip().upper()
-        if device_type not in ("HOST", "SERVER", "SWITCH", "ROUTER", "FIREWALL", "ACCESS_POINT"):
+        if device_type not in (
+            "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
+            "SWITCH","L3_SWITCH","CORE_SWITCH","DISTRIBUTION_SWITCH","ACCESS_SWITCH","HUB","BRIDGE","ROUTER","CORE_ROUTER","EDGE_ROUTER","WIRELESS_ROUTER","GATEWAY",
+            "FIREWALL","NGFW","IDS","IPS","VPN_GATEWAY","SECURITY_APPLIANCE","LOAD_BALANCER","ACCESS_POINT","WIRELESS_CONTROLLER","SMARTPHONE","TABLET","WIRELESS_LAPTOP",
+            "CLOUD","INTERNET","ISP","MODEM","NAS","DATACENTRE","VIRTUAL_MACHINE","CONTAINER_HOST","CUSTOM"
+        ):
             return jsonify({"error": "Unsupported device type"}), 400
         device.device_type = device_type
     if "ip_address" in payload:
         device.ip_address = str(payload["ip_address"]).strip() if payload["ip_address"] else None
     if "location" in payload:
         device.location = str(payload["location"]).strip() if payload["location"] else None
+    if "position" in payload:
+        position = payload["position"]
+        if not isinstance(position, dict) or not isinstance(position.get("x"), (int, float)) or not isinstance(position.get("y"), (int, float)):
+            return jsonify({"error": "Position must contain numeric x and y values"}), 400
+        device.position_x = float(position["x"])
+        device.position_y = float(position["y"])
+    if "properties" in payload:
+        if not isinstance(payload["properties"], dict):
+            return jsonify({"error": "Device properties must be a JSON object"}), 400
+        device.properties = payload["properties"]
     if "status" in payload:
         status = str(payload["status"]).strip().upper()
         if status not in ("HEALTHY", "DEGRADED", "FAILURE_SUSPECTED", "FAILURE_CONFIRMED", "RECOVERING", "RECOVERED", "RECOVERY_FAILED", "UNRESOLVED"):
@@ -779,6 +911,7 @@ def update_topology_device(device_database_id):
         device.status = status
 
     db.session.commit()
+    _network_engine().refresh()
     return jsonify({"device": device.to_dict()})
 
 
@@ -796,6 +929,7 @@ def delete_topology_device(device_database_id):
     )
     db.session.delete(device)
     db.session.commit()
+    _network_engine().refresh()
     return jsonify({"deleted": device_database_id})
 
 
@@ -811,6 +945,13 @@ def create_topology_link():
     source = str(payload.get("source", "")).strip()
     target = str(payload.get("target", "")).strip()
     weight = payload.get("weight", 1)
+    connection_type = str(payload.get("connection_type", "ETHERNET")).strip().upper()
+    source_interface = payload.get("source_interface")
+    target_interface = payload.get("target_interface")
+    bandwidth = payload.get("bandwidth")
+    latency_ms = payload.get("latency_ms")
+    packet_loss = payload.get("packet_loss")
+    administrative_state = str(payload.get("administrative_state", "UP")).strip().upper()
 
     if not source or not target:
         return jsonify({"error": "Source and target are required"}), 400
@@ -833,10 +974,31 @@ def create_topology_link():
     )
     if existing:
         return jsonify({"error": "Link already exists"}), 409
+    if connection_type not in ("ETHERNET", "GIGABIT_ETHERNET", "FIBER", "SERIAL", "WIRELESS", "CONSOLE"):
+        return jsonify({"error": "Unsupported connection type"}), 400
+    if administrative_state not in ("UP", "DOWN", "SHUTDOWN"):
+        return jsonify({"error": "Unsupported administrative state"}), 400
+    if latency_ms is not None and (not isinstance(latency_ms, (int, float)) or latency_ms < 0):
+        return jsonify({"error": "Latency must be a non-negative number"}), 400
+    if packet_loss is not None and (not isinstance(packet_loss, (int, float)) or not 0 <= packet_loss <= 100):
+        return jsonify({"error": "Packet loss must be from 0 to 100"}), 400
 
-    link = NetworkLink(source_id=source, target_id=target, weight=weight, status="HEALTHY")
+    link = NetworkLink(
+        source_id=source,
+        target_id=target,
+        weight=weight,
+        status="HEALTHY",
+        connection_type=connection_type,
+        source_interface=str(source_interface).strip() if source_interface else None,
+        target_interface=str(target_interface).strip() if target_interface else None,
+        bandwidth=str(bandwidth).strip() if bandwidth else None,
+        latency_ms=float(latency_ms) if latency_ms is not None else None,
+        packet_loss=float(packet_loss) if packet_loss is not None else None,
+        administrative_state=administrative_state,
+    )
     db.session.add(link)
     db.session.commit()
+    _network_engine().refresh()
     return jsonify({"link": link.to_dict()}), 201
 
 
@@ -848,7 +1010,112 @@ def delete_topology_link(link_id):
         return jsonify({"error": "Link not found"}), 404
     db.session.delete(link)
     db.session.commit()
+    _network_engine().refresh()
     return jsonify({"deleted": link_id})
+
+
+@api_bp.patch("/topology/links/<int:link_id>")
+@roles_required("ADMINISTRATOR")
+def update_topology_link(link_id):
+    from flask import request
+
+    link = db.session.get(NetworkLink, link_id)
+    if link is None:
+        return jsonify({"error": "Link not found"}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    if "weight" in payload:
+        weight = payload["weight"]
+        if not isinstance(weight, int) or isinstance(weight, bool) or not 1 <= weight <= 10000:
+            return jsonify({"error": "Weight must be an integer from 1 to 10000"}), 400
+        link.weight = weight
+    if "connection_type" in payload:
+        connection_type = str(payload["connection_type"]).strip().upper()
+        if connection_type not in ("ETHERNET", "GIGABIT_ETHERNET", "FIBER", "SERIAL", "WIRELESS", "CONSOLE"):
+            return jsonify({"error": "Unsupported connection type"}), 400
+        link.connection_type = connection_type
+    for field, attr in (
+        ("source_interface", "source_interface"),
+        ("target_interface", "target_interface"),
+        ("bandwidth", "bandwidth"),
+    ):
+        if field in payload:
+            setattr(link, attr, str(payload[field]).strip() if payload[field] else None)
+    if "latency_ms" in payload:
+        latency = payload["latency_ms"]
+        if latency is not None and (not isinstance(latency, (int, float)) or latency < 0):
+            return jsonify({"error": "Latency must be a non-negative number"}), 400
+        link.latency_ms = float(latency) if latency is not None else None
+    if "packet_loss" in payload:
+        loss = payload["packet_loss"]
+        if loss is not None and (not isinstance(loss, (int, float)) or not 0 <= loss <= 100):
+            return jsonify({"error": "Packet loss must be from 0 to 100"}), 400
+        link.packet_loss = float(loss) if loss is not None else None
+    if "administrative_state" in payload:
+        state = str(payload["administrative_state"]).strip().upper()
+        if state not in ("UP", "DOWN", "SHUTDOWN"):
+            return jsonify({"error": "Unsupported administrative state"}), 400
+        link.administrative_state = state
+    db.session.commit()
+    _network_engine().refresh()
+    return jsonify({"link": link.to_dict()})
+
+
+@api_bp.post("/topology/reset")
+@roles_required("ADMINISTRATOR")
+def reset_topology():
+    db.session.execute(delete(NetworkLink))
+    db.session.execute(delete(NetworkDevice))
+    db.session.execute(delete(TopologySnapshot))
+    db.session.commit()
+    _network_engine().refresh()
+    current_app.extensions["friday_active_route"] = None
+    return jsonify({"reset": True, "devices": 0, "links": 0}), 200
+
+
+@api_bp.post("/topology/links/<int:link_id>/restore")
+@roles_required("ADMINISTRATOR")
+def restore_topology_link(link_id):
+    link = db.session.get(NetworkLink, link_id)
+    if link is None:
+        return jsonify({"error": "Link not found"}), 404
+    if link.status not in FAILED_COMPONENT_STATES:
+        return jsonify({"error": "Only a failed link can be restored"}), 409
+
+    link.status = "HEALTHY"
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="RESTORE_LINK",
+            target_type="NETWORK_LINK",
+            target_id=str(link.id),
+            details=f"Restored simulated link {link.source_id}-{link.target_id}",
+        )
+    )
+    db.session.commit()
+    _network_engine().refresh()
+    return jsonify({"link": link.to_dict()})
+
+
+@api_bp.get("/topology/snapshots")
+@roles_required("ADMINISTRATOR")
+def list_topology_snapshots():
+    snapshots = db.session.scalars(
+        select(TopologySnapshot).order_by(TopologySnapshot.created_at.desc())
+    ).all()
+    return jsonify(
+        {
+            "snapshots": [
+                {
+                    "id": snapshot.id,
+                    "name": snapshot.name,
+                    "created_at": snapshot.created_at.isoformat(),
+                }
+                for snapshot in snapshots
+            ]
+        }
+    )
 
 
 @api_bp.post("/topology/snapshots")
@@ -883,35 +1150,184 @@ def save_topology_snapshot():
     ), 201
 
 
+@api_bp.post("/topology/snapshots/<int:snapshot_id>/load")
+@roles_required("ADMINISTRATOR")
+def load_topology_snapshot(snapshot_id):
+    snapshot = db.session.get(TopologySnapshot, snapshot_id)
+    if snapshot is None:
+        return jsonify({"error": "Topology snapshot not found"}), 404
+
+    configuration = snapshot.configuration
+    devices = configuration.get("devices") if isinstance(configuration, dict) else None
+    links = configuration.get("links") if isinstance(configuration, dict) else None
+    if not isinstance(devices, list) or not isinstance(links, list):
+        return jsonify({"error": "Snapshot topology configuration is invalid"}), 400
+
+    device_ids = set()
+    restored_devices = []
+    supported_device_types = {
+        "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
+        "SWITCH","L3_SWITCH","CORE_SWITCH","DISTRIBUTION_SWITCH","ACCESS_SWITCH","HUB","BRIDGE","ROUTER","CORE_ROUTER","EDGE_ROUTER","WIRELESS_ROUTER","GATEWAY",
+        "FIREWALL","NGFW","IDS","IPS","VPN_GATEWAY","SECURITY_APPLIANCE","LOAD_BALANCER","ACCESS_POINT","WIRELESS_CONTROLLER","SMARTPHONE","TABLET","WIRELESS_LAPTOP",
+        "CLOUD","INTERNET","ISP","MODEM","NAS","DATACENTRE","VIRTUAL_MACHINE","CONTAINER_HOST","CUSTOM",
+    }
+    supported_statuses = {
+        "HEALTHY",
+        "DEGRADED",
+        "FAILURE_SUSPECTED",
+        "FAILURE_CONFIRMED",
+        "RECOVERING",
+        "RECOVERED",
+        "RECOVERY_FAILED",
+        "UNRESOLVED",
+    }
+    for item in devices:
+        if not isinstance(item, dict):
+            return jsonify({"error": "Snapshot contains an invalid device"}), 400
+        device_id = item.get("device_id")
+        name = item.get("name")
+        device_type = item.get("device_type")
+        status = item.get("status", "HEALTHY")
+        if (
+            not isinstance(device_id, str)
+            or not device_id.strip()
+            or not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(device_type, str)
+            or device_type not in supported_device_types
+            or not isinstance(status, str)
+            or status not in supported_statuses
+            or device_id in device_ids
+        ):
+            return jsonify({"error": "Snapshot contains invalid or duplicate device data"}), 400
+        device_ids.add(device_id)
+        restored_devices.append(
+            NetworkDevice(
+                device_id=device_id,
+                name=name,
+                device_type=device_type,
+                ip_address=item.get("ip_address"),
+                location=item.get("location"),
+                status=status,
+                position_x=float(item.get("position", {}).get("x", 0)) if isinstance(item.get("position"), dict) else 0,
+                position_y=float(item.get("position", {}).get("y", 0)) if isinstance(item.get("position"), dict) else 0,
+                properties=item.get("properties") if isinstance(item.get("properties"), dict) else {},
+            )
+        )
+
+    restored_links = []
+    seen_links = set()
+    for item in links:
+        if not isinstance(item, dict):
+            return jsonify({"error": "Snapshot contains an invalid link"}), 400
+        source = item.get("source")
+        target = item.get("target")
+        weight = item.get("weight", 1)
+        status = item.get("status", "HEALTHY")
+        pair = tuple(sorted((source, target))) if isinstance(source, str) and isinstance(target, str) else ()
+        if (
+            not pair
+            or source not in device_ids
+            or target not in device_ids
+            or source == target
+            or pair in seen_links
+            or not isinstance(weight, int)
+            or isinstance(weight, bool)
+            or not 1 <= weight <= 10000
+            or not isinstance(status, str)
+            or status not in supported_statuses
+        ):
+            return jsonify({"error": "Snapshot contains invalid link data"}), 400
+        seen_links.add(pair)
+        restored_links.append(
+            NetworkLink(
+                source_id=source,
+                target_id=target,
+                weight=weight,
+                status=status,
+                connection_type=item.get("connection_type", "ETHERNET"),
+                source_interface=item.get("source_interface"),
+                target_interface=item.get("target_interface"),
+                bandwidth=item.get("bandwidth"),
+                latency_ms=item.get("latency_ms"),
+                packet_loss=item.get("packet_loss"),
+                administrative_state=item.get("administrative_state", "UP"),
+            )
+        )
+
+    db.session.execute(delete(NetworkLink))
+    db.session.execute(delete(NetworkDevice))
+    db.session.add_all(restored_devices + restored_links)
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="LOAD_TOPOLOGY_SNAPSHOT",
+            target_type="TOPOLOGY_SNAPSHOT",
+            target_id=str(snapshot.id),
+            details=f"Loaded topology snapshot {snapshot.name}",
+        )
+    )
+    db.session.commit()
+    engine = _network_engine()
+    engine.refresh()
+    active_route = _topology_route(engine)
+    current_app.extensions["friday_active_route"] = (
+        active_route["path"] if active_route["available"] else None
+    )
+    return jsonify(
+        {
+            "snapshot": {"id": snapshot.id, "name": snapshot.name},
+            "device_count": len(restored_devices),
+            "link_count": len(restored_links),
+        }
+    )
+
+
 @api_bp.get("/admin/dashboard")
 @roles_required("ADMINISTRATOR")
 def admin_dashboard():
+    engine = _network_engine()
+    engine.refresh()
+    monitoring = current_app.extensions["friday_monitoring"].status()
+    metrics = _dashboard_metrics()
+    source, destination = _topology_endpoints(engine)
+    primary = engine.shortest_path(source, destination) if source else {"path": [], "available": False}
+    routes = engine.all_paths(source, destination) if source else {"paths": [], "available": False}
+    alerts = db.session.scalars(
+        select(Alert).order_by(Alert.created_at.desc()).limit(6)
+    ).all()
     return jsonify(
         {
             "system": {
-                "mode": "SIMULATION",
-                "network_engine": "NOT_INITIALIZED",
-                "monitoring": "NOT_STARTED",
-                "recovery": "NOT_STARTED",
+                "mode": current_app.extensions["friday_network_mode"],
+                "network_engine": "INITIALIZED",
+                "monitoring": (
+                    "RUNNING"
+                    if monitoring["running"]
+                    else "ERROR"
+                    if monitoring["last_error"]
+                    else "READY"
+                ),
+                "recovery": "AVAILABLE",
             },
-            "metrics": {
-                "total_devices": None,
-                "online_devices": None,
-                "offline_devices": None,
-                "total_links": None,
-                "active_links": None,
-                "failed_links": None,
-                "active_incidents": None,
-                "successful_recoveries": None,
-                "failed_recoveries": None,
-                "average_recovery_ms": None,
-                "mttd_ms": None,
-                "mttr_ms": None,
-                "recovery_success_rate": None,
+            "metrics": metrics,
+            "topology": {
+                "devices": [
+                    device.to_dict()
+                    for device in db.session.scalars(
+                        select(NetworkDevice).order_by(NetworkDevice.device_id)
+                    ).all()
+                ],
+                "links": [
+                    link.to_dict()
+                    for link in db.session.scalars(select(NetworkLink)).all()
+                ],
+                "primary_route": primary["path"] if primary["available"] else None,
+                "active_route": current_app.extensions["friday_active_route"],
+                "available_routes": routes["paths"],
             },
-            "topology": None,
-            "activity": [],
-            "notifications": [],
+            "activity": [alert.to_dict() for alert in alerts],
+            "notifications": [alert.to_dict() for alert in alerts],
         }
     )
 
@@ -1032,10 +1448,11 @@ def admin_update_user(user_id):
 @api_bp.get("/analyst/status")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def analyst_status():
+    engine = _network_engine()
     return jsonify(
         {
-            "mode": "SIMULATION",
-            "network_engine": "NOT_INITIALIZED",
+            "mode": current_app.extensions["friday_network_mode"],
+            "network_engine": "INITIALIZED" if engine.graph() is not None else "UNAVAILABLE",
         }
     )
 
@@ -1043,21 +1460,44 @@ def analyst_status():
 @api_bp.get("/analyst/dashboard")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def analyst_dashboard():
+    monitoring = current_app.extensions["friday_monitoring"].status()
+    metrics = _dashboard_metrics()
+    alerts = db.session.scalars(
+        select(Alert).order_by(Alert.created_at.desc()).limit(100)
+    ).all()
+    incidents = db.session.scalars(
+        select(Incident).order_by(Incident.created_at.desc()).limit(100)
+    ).all()
     return jsonify(
         {
             "system": {
-                "mode": "SIMULATION",
-                "network_health": "NOT_INITIALIZED",
-                "monitoring": "NOT_STARTED",
+                "mode": current_app.extensions["friday_network_mode"],
+                "network_health": (
+                    "DEGRADED"
+                    if metrics["offline_devices"] or metrics["failed_links"]
+                    else "HEALTHY"
+                    if metrics["total_devices"]
+                    else "EMPTY"
+                ),
+                "monitoring": (
+                    "RUNNING"
+                    if monitoring["running"]
+                    else "ERROR"
+                    if monitoring["last_error"]
+                    else "READY"
+                ),
             },
             "summary": {
-                "critical_alerts": None,
-                "active_incidents": None,
-                "open_alerts": None,
-                "recovered_incidents": None,
+                "critical_alerts": sum(
+                    alert.severity == "CRITICAL" and alert.status != "RESOLVED"
+                    for alert in alerts
+                ),
+                "active_incidents": metrics["active_incidents"],
+                "open_alerts": metrics["open_alerts"],
+                "recovered_incidents": metrics["successful_recoveries"],
             },
-            "alerts": [],
-            "incidents": [],
+            "alerts": [alert.to_dict() for alert in alerts],
+            "incidents": [incident.to_dict() for incident in incidents],
             "recovery_history": [],
         }
     )

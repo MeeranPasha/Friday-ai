@@ -15,7 +15,8 @@ Implemented:
 - Administrator and Security Analyst roles
 - Admin and SOC React dashboards
 - Database-backed topology and NetworkX route calculation
-- Device/link creation and topology snapshots
+- Device/link management, link restoration, and loadable topology snapshots
+- Startup-initialized NetworkX engine and persisted dashboard metrics
 - Bounded monitoring thread and persisted observations
 - Confirmed-failure incidents with duplicate suppression
 - Simulated backup-route activation
@@ -69,7 +70,9 @@ npm install
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Open `http://127.0.0.1:5173/login`.
+Open `http://127.0.0.1:5174/login`. Monitoring is initialized and ready on
+startup; start its background worker from the Monitoring controls when needed.
+Health checks and simulated failures record application state only.
 
 Set `FRIDAY_COOKIE_SECURE=true` only when serving the application through HTTPS.
 
@@ -93,7 +96,9 @@ npm run build
 - `GET /api/topology`
 - `POST/PATCH/DELETE /api/topology/devices`
 - `POST/DELETE /api/topology/links`
-- `POST /api/topology/snapshots`
+- `POST /api/topology/links/<id>/restore`
+- `GET/POST /api/topology/snapshots`
+- `POST /api/topology/snapshots/<id>/load`
 - `POST /api/simulation/failure`
 - `POST /api/incidents/<id>/verify`
 - `GET /api/incidents`

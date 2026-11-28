@@ -1,0 +1,187 @@
+from sqlalchemy import select
+
+from src.app.extensions import db
+from src.app.models import NetworkLink
+
+
+def test_admin_can_reset_topology(client):
+    headers = login_as(client, "admin")
+    response = client.post("/api/topology/reset", headers=headers)
+    assert response.status_code == 200
+    assert response.json["devices"] == 0
+    topology = client.get("/api/topology")
+    assert topology.status_code == 200
+    assert topology.json["devices"] == []
+    assert topology.json["links"] == []
+
+
+def login_as(client, username):
+    password = "AdminPassword123!" if username == "admin" else "AnalystPassword123!"
+    response = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": password},
+    )
+    assert response.status_code == 200
+    return {"X-CSRF-Token": response.json["csrf_token"]}
+
+
+def test_network_engine_is_initialized_from_seeded_topology(app):
+    engine = app.extensions["friday_network_engine"]
+    assert engine.graph().number_of_nodes() == 6
+    assert engine.graph().number_of_edges() == 6
+    assert app.extensions["friday_active_route"] == ["h1", "s1", "s2", "s4", "h2"]
+
+
+def test_topology_mutations_refresh_the_shared_engine(app, client):
+    headers = login_as(client, "admin")
+    response = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "test-node", "name": "Test Node", "device_type": "SERVER"},
+    )
+    assert response.status_code == 201
+    device_id = response.json["device"]["id"]
+
+    response = client.post(
+        "/api/topology/links",
+        headers=headers,
+        json={"source": "h1", "target": "test-node", "weight": 4},
+    )
+    assert response.status_code == 201
+    link_id = response.json["link"]["id"]
+    engine = app.extensions["friday_network_engine"]
+    assert engine.graph().has_edge("h1", "test-node")
+
+    response = client.delete(f"/api/topology/links/{link_id}", headers=headers)
+    assert response.status_code == 200
+    assert not engine.graph().has_edge("h1", "test-node")
+
+    response = client.delete(f"/api/topology/devices/{device_id}", headers=headers)
+    assert response.status_code == 200
+    assert not engine.graph().has_node("test-node")
+
+
+def test_snapshot_load_restores_database_and_engine(app, client):
+    headers = login_as(client, "admin")
+    saved = client.post(
+        "/api/topology/snapshots",
+        headers=headers,
+        json={"name": "Test baseline"},
+    )
+    assert saved.status_code == 201
+    snapshot_id = saved.json["snapshot"]["id"]
+
+    added = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "temporary", "name": "Temporary", "device_type": "HOST"},
+    )
+    assert added.status_code == 201
+
+    loaded = client.post(
+        f"/api/topology/snapshots/{snapshot_id}/load",
+        headers=headers,
+    )
+    assert loaded.status_code == 200
+    assert loaded.json["device_count"] == 6
+    assert not app.extensions["friday_network_engine"].graph().has_node("temporary")
+
+    topology = client.get("/api/topology")
+    assert len(topology.json["devices"]) == 6
+    assert topology.json["active_route"] == ["h1", "s1", "s2", "s4", "h2"]
+
+
+def test_simulated_failure_verification_and_link_restore(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link_id = link.id
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": link_id},
+    )
+    assert failed.status_code == 201
+    incident_id = failed.json["incident"]["id"]
+    assert "s2" not in failed.json["incident"]["backup_route"]
+
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers=headers,
+    )
+    assert verified.status_code == 200
+    assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED"
+    assert all(item["successful"] for item in verified.json["verification"])
+
+    restored = client.post(f"/api/topology/links/{link_id}/restore", headers=headers)
+    assert restored.status_code == 200
+    assert restored.json["link"]["status"] == "HEALTHY"
+    assert app.extensions["friday_network_engine"].graph().has_edge("s1", "s2")
+
+
+def test_monitoring_worker_start_is_idempotent_and_stops(app, client, monkeypatch):
+    headers = login_as(client, "admin")
+    service = app.extensions["friday_monitoring"]
+    monkeypatch.setattr(service, "check_once", lambda: [])
+
+    started = client.post("/api/monitoring/start", headers=headers)
+    repeated = client.post("/api/monitoring/start", headers=headers)
+    assert started.json["started"] is True
+    assert repeated.json["started"] is False
+    assert repeated.json["monitoring"]["running"] is True
+
+    stopped = client.post("/api/monitoring/stop", headers=headers)
+    assert stopped.status_code == 200
+    assert stopped.json["monitoring"]["running"] is False
+
+
+def test_monitoring_creates_one_measured_incident_after_failure_threshold(app):
+    with app.app_context():
+        service = app.extensions["friday_monitoring"]
+        service.failure_threshold = 2
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link.status = "FAILURE_CONFIRMED"
+        db.session.commit()
+
+        first = service.check_once()
+        assert any(
+            item["component_id"] == "s1-s2" and item["status"] == "FAILURE_SUSPECTED"
+            for item in first
+        )
+        second = service.check_once()
+        assert any(
+            item["component_id"] == "s1-s2" and item["status"] == "FAILED"
+            for item in second
+        )
+        service.check_once()
+
+        from src.app.models import Alert, Incident
+
+        incidents = db.session.scalars(
+            select(Incident).where(Incident.affected_component_id == "s1-s2")
+        ).all()
+        alerts = db.session.scalars(
+            select(Alert).where(Alert.affected_component == "s1-s2")
+        ).all()
+        assert len(incidents) == 1
+        assert incidents[0].status == "RECOVERING"
+        assert incidents[0].detection_ms is not None
+        assert incidents[0].backup_route
+        assert len(alerts) == 1
+
+
+def test_analyst_cannot_restore_topology_link(client):
+    headers = login_as(client, "analyst")
+    response = client.post("/api/topology/links/1/restore", headers=headers)
+    assert response.status_code == 403

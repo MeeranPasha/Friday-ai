@@ -111,6 +111,9 @@ class NetworkDevice(db.Model):
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="HEALTHY", nullable=False)
     location: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    position_x: Mapped[float] = mapped_column(default=0, nullable=False)
+    position_y: Mapped[float] = mapped_column(default=0, nullable=False)
+    properties: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
 
     def to_dict(self):
@@ -122,6 +125,8 @@ class NetworkDevice(db.Model):
             "ip_address": self.ip_address,
             "status": self.status,
             "location": self.location,
+            "position": {"x": self.position_x, "y": self.position_y},
+            "properties": self.properties or {},
         }
 
 
@@ -133,6 +138,13 @@ class NetworkLink(db.Model):
     target_id: Mapped[str] = mapped_column(String(80), nullable=False)
     weight: Mapped[int] = mapped_column(default=1, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="HEALTHY", nullable=False)
+    connection_type: Mapped[str] = mapped_column(String(32), default="ETHERNET", nullable=False)
+    source_interface: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    target_interface: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    bandwidth: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(nullable=True)
+    packet_loss: Mapped[float | None] = mapped_column(nullable=True)
+    administrative_state: Mapped[str] = mapped_column(String(32), default="UP", nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
 
     def to_dict(self):
@@ -142,6 +154,13 @@ class NetworkLink(db.Model):
             "target": self.target_id,
             "weight": self.weight,
             "status": self.status,
+            "connection_type": self.connection_type,
+            "source_interface": self.source_interface,
+            "target_interface": self.target_interface,
+            "bandwidth": self.bandwidth,
+            "latency_ms": self.latency_ms,
+            "packet_loss": self.packet_loss,
+            "administrative_state": self.administrative_state,
         }
 
 

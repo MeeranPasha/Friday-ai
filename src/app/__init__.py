@@ -2,7 +2,8 @@ import os
 import secrets
 import atexit
 
-from sqlalchemy import select
+from sqlalchemy import select, or_
+from sqlalchemy import text
 
 from flask import Flask
 from flask import jsonify
@@ -56,48 +57,57 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.create_all()
+        if db.engine.dialect.name == "sqlite":
+            columns = {row[1] for row in db.session.execute(text("PRAGMA table_info(network_devices)")).all()}
+            device_alters = {
+                "position_x": "ALTER TABLE network_devices ADD COLUMN position_x FLOAT NOT NULL DEFAULT 0",
+                "position_y": "ALTER TABLE network_devices ADD COLUMN position_y FLOAT NOT NULL DEFAULT 0",
+                "properties": "ALTER TABLE network_devices ADD COLUMN properties JSON NOT NULL DEFAULT '{}'",
+            }
+            for column, statement in device_alters.items():
+                if column not in columns:
+                    db.session.execute(text(statement))
+            link_columns = {row[1] for row in db.session.execute(text("PRAGMA table_info(network_links)")).all()}
+            link_alters = {
+                "connection_type": "ALTER TABLE network_links ADD COLUMN connection_type VARCHAR(32) NOT NULL DEFAULT 'ETHERNET'",
+                "source_interface": "ALTER TABLE network_links ADD COLUMN source_interface VARCHAR(80)",
+                "target_interface": "ALTER TABLE network_links ADD COLUMN target_interface VARCHAR(80)",
+                "bandwidth": "ALTER TABLE network_links ADD COLUMN bandwidth VARCHAR(32)",
+                "latency_ms": "ALTER TABLE network_links ADD COLUMN latency_ms FLOAT",
+                "packet_loss": "ALTER TABLE network_links ADD COLUMN packet_loss FLOAT",
+                "administrative_state": "ALTER TABLE network_links ADD COLUMN administrative_state VARCHAR(32) NOT NULL DEFAULT 'UP'",
+            }
+            for column, statement in link_alters.items():
+                if column not in link_columns:
+                    db.session.execute(text(statement))
+            db.session.commit()
+        from sqlalchemy import delete, or_
+        default_ids = ("h1", "h2", "s1", "s2", "s3", "s4")
+        db.session.execute(
+            delete(NetworkLink).where(
+                or_(
+                    NetworkLink.source_id.in_(default_ids),
+                    NetworkLink.target_id.in_(default_ids),
+                )
+            )
+        )
+        db.session.execute(
+            delete(NetworkDevice).where(NetworkDevice.device_id.in_(default_ids))
+        )
+        db.session.commit()
         for role_name in ("ADMINISTRATOR", "SECURITY_ANALYST"):
             if db.session.scalar(select(Role).where(Role.name == role_name)) is None:
                 db.session.add(Role(name=role_name))
         db.session.commit()
 
-        if db.session.scalar(select(NetworkDevice).limit(1)) is None:
-            for device_id, device_name, device_type in (
-                ("h1", "Host 1", "HOST"),
-                ("s1", "Switch 1", "SWITCH"),
-                ("s2", "Switch 2", "SWITCH"),
-                ("s3", "Switch 3", "SWITCH"),
-                ("s4", "Switch 4", "SWITCH"),
-                ("h2", "Host 2", "HOST"),
-            ):
-                db.session.add(
-                    NetworkDevice(
-                        device_id=device_id,
-                        name=device_name,
-                        device_type=device_type,
-                        status="HEALTHY",
-                    )
-                )
-            db.session.flush()
-            for source, target in (
-                ("h1", "s1"),
-                ("s1", "s2"),
-                ("s2", "s4"),
-                ("s1", "s3"),
-                ("s3", "s4"),
-                ("s4", "h2"),
-            ):
-                db.session.add(
-                    NetworkLink(source_id=source, target_id=target, weight=1, status="HEALTHY")
-                )
-            db.session.commit()
+        app.extensions["friday_network_engine"] = NetworkEngine()
+        app.extensions["friday_active_route"] = None
 
     app.extensions["friday_monitoring"] = MonitoringService(
         app,
         interval_seconds=int(app.config.get("MONITOR_INTERVAL_SECONDS", 1)),
         failure_threshold=int(app.config.get("FAILURE_THRESHOLD", 3)),
     )
-    app.extensions["friday_active_route"] = ["h1", "s1", "s2", "s4", "h2"]
     app.extensions["friday_network_mode"] = "SIMULATION"
     app.extensions["friday_adapters"] = {
         "SIMULATION": SimulationAdapter(),

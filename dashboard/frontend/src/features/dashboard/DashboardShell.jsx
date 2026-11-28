@@ -1,8 +1,21 @@
-import { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import TopologyWorkspace from "../topology/TopologyWorkspace";
+import JarvisDashboard from "./JarvisDashboard";
 import "../../styles/dashboard.css";
+
+async function requestJson(url, options) {
+  const response = await fetch(url, {
+    credentials: "include",
+    ...options,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `Request failed (${response.status}).`);
+  }
+  return data;
+}
 
 export default function DashboardShell({ role }) {
   const navigate = useNavigate();
@@ -16,119 +29,105 @@ export default function DashboardShell({ role }) {
   } = useAuth();
   const [dashboard, setDashboard] = useState(null);
   const [monitoring, setMonitoring] = useState(null);
+  const [monitoringObservations, setMonitoringObservations] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [incidents, setIncidents] = useState([]);
   const [analytics, setAnalytics] = useState(null);
+  const [recoveryMetrics, setRecoveryMetrics] = useState(null);
+  const [topology, setTopology] = useState(null);
   const [analyticsDays, setAnalyticsDays] = useState("30");
-  const [clock, setClock] = useState(() => new Date());
+  const [busy, setBusy] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const isAdmin = role === "ADMINISTRATOR";
+  const basePath = isAdmin ? "/admin" : "/analyst";
+  const activeSection = location.pathname.slice(basePath.length).replace(/^\/+/, "") || "overview";
+  const pageTitle = {
+    overview: isAdmin ? "Command Centre" : "SOC Overview",
+    topology: "Network Topology",
+    devices: "Device Management",
+    monitoring: "Monitoring",
+    alerts: "Alerts",
+    incidents: "Incidents",
+    recovery: "Recovery Management",
+    analytics: "Recovery Analytics",
+    reports: "Reports",
+    settings: "Settings",
+  }[activeSection] || "Command Centre";
+
+  const refreshData = useCallback(async () => {
+    const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
+    const [dashboardData, monitoringData, alertData, incidentData, topologyData, engineData] = await Promise.all([
+      requestJson(dashboardUrl),
+      requestJson("/api/monitoring/status"),
+      requestJson("/api/alerts"),
+      requestJson("/api/incidents"),
+      requestJson("/api/topology"),
+      requestJson("/api/analyst/status"),
+    ]);
+    const currentDashboard = {
+      ...dashboardData,
+      system: { ...dashboardData.system, ...engineData },
+      topology: topologyData,
+    };
+    setDashboard(currentDashboard);
+    setMonitoring(monitoringData.monitoring);
+    setAlerts(alertData.alerts || []);
+    setIncidents(incidentData.incidents || []);
+    setTopology(topologyData);
+    return currentDashboard;
+  }, [isAdmin]);
 
   useEffect(() => {
     let active = true;
-    const endpoint =
-      role === "ADMINISTRATOR"
-        ? "/api/admin/dashboard"
-        : "/api/analyst/dashboard";
-    fetch(endpoint, { credentials: "include" })
-      .then((response) => (response.ok ? response.json() : null))
+    refreshData()
+      .then(() => {
+        if (active) setPageError("");
+      })
+      .catch((error) => {
+        if (active) setPageError(error.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshData, realtimeEventCount]);
+
+  useEffect(() => {
+    if (activeSection !== "analytics") return undefined;
+    let active = true;
+    requestJson(`/api/analytics/trends?days=${analyticsDays}`)
       .then((data) => {
-        if (active) {
-          setDashboard(data);
-        }
+        if (active) setAnalytics(data);
       })
-      .catch(() => {
-        if (active) {
-          setDashboard(null);
-        }
+      .catch((error) => {
+        if (active) setPageError(error.message);
       });
-
     return () => {
       active = false;
     };
-  }, [role]);
+  }, [activeSection, analyticsDays]);
 
   useEffect(() => {
-    if (!location.pathname.endsWith("/analytics")) {
-      return undefined;
-    }
-
+    if (activeSection !== "recovery") return undefined;
     let active = true;
-    fetch(`/api/analytics/trends?days=${analyticsDays}`, { credentials: "include" })
-      .then((response) => (response.ok ? response.json() : null))
+    requestJson("/api/recovery/metrics")
       .then((data) => {
-        if (active) {
-          setAnalytics(data);
-        }
+        if (active) setRecoveryMetrics(data);
       })
-      .catch(() => {
-        if (active) {
-          setAnalytics(null);
-        }
+      .catch((error) => {
+        if (active) setPageError(error.message);
       });
-
     return () => {
       active = false;
     };
-  }, [location.pathname, analyticsDays]);
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetch("/api/alerts", { credentials: "include" }).then((response) =>
-        response.ok ? response.json() : { alerts: [] },
-      ),
-      fetch("/api/incidents", { credentials: "include" }).then((response) =>
-        response.ok ? response.json() : { incidents: [] },
-      ),
-    ])
-      .then(([alertData, incidentData]) => {
-        if (active) {
-          setAlerts(alertData.alerts || []);
-          setIncidents(incidentData.incidents || []);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setAlerts([]);
-          setIncidents([]);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [role]);
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/monitoring/status", { credentials: "include" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (active) {
-          setMonitoring(data?.monitoring || null);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setMonitoring(null);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [role]);
+  }, [activeSection]);
 
   async function logout() {
     try {
-      await fetch("/api/auth/logout", {
+      await requestJson("/api/auth/logout", {
         method: "POST",
         headers: { "X-CSRF-Token": csrfToken },
-        credentials: "include",
       });
     } finally {
       setUser(null);
@@ -138,368 +137,463 @@ export default function DashboardShell({ role }) {
   }
 
   async function monitoringAction(action) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
     try {
-      const response = await fetch(`/api/monitoring/${action}`, {
+      const result = await requestJson(`/api/monitoring/${action}`, {
         method: "POST",
         headers: { "X-CSRF-Token": csrfToken },
-        credentials: "include",
       });
-      if (response.ok) {
-        const status = await fetch("/api/monitoring/status", { credentials: "include" });
-        if (status.ok) {
-          const data = await status.json();
-          setMonitoring(data.monitoring);
-        }
+      if (result.monitoring) setMonitoring(result.monitoring);
+      if (action === "check") {
+        setMonitoringObservations(result.observations || []);
+        setNotice(`Health check recorded ${result.observations?.length || 0} component observations.`);
+      } else {
+        setNotice(action === "start" ? "Monitoring started." : "Monitoring stopped.");
       }
-    } catch {
-      setMonitoring((current) => current);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  const isAdmin = role === "ADMINISTRATOR";
-  const metrics = dashboard?.metrics;
-  const system = dashboard?.system;
-  const metricCards = [
-    ["Network devices", metrics?.total_devices],
-    ["Online devices", metrics?.online_devices],
-    ["Offline devices", metrics?.offline_devices],
-    ["Active links", metrics?.active_links],
-    ["Active incidents", metrics?.active_incidents],
-    ["Recoveries", metrics?.successful_recoveries],
-    ["MTTD", metrics?.mttd_ms === null || metrics?.mttd_ms === undefined ? null : `${metrics.mttd_ms} ms`],
-    ["MTTR", metrics?.mttr_ms === null || metrics?.mttr_ms === undefined ? null : `${metrics.mttr_ms} ms`],
+  async function alertAction(alertId, action) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      await requestJson(`/api/alerts/${alertId}/${action}`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Alert ${action === "acknowledge" ? "acknowledged" : "resolved"}.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function incidentAction(incidentId, action) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson(`/api/incidents/${incidentId}/${action}`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Incident ${incidentId}: ${result.incident.status}.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const navItems = [
+    { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
+    { label: "Network Topology", path: "topology" },
+    { label: "Devices", path: "devices" },
+    { label: "Monitoring", path: "monitoring" },
+    { label: "Alerts", path: "alerts" },
+    { label: "Incidents", path: "incidents" },
+    { label: "Recovery", path: "recovery" },
+    { label: "Analytics", path: "analytics" },
+    { label: "Reports", path: "reports" },
+    ...(isAdmin ? [{ label: "Settings", path: "settings" }] : []),
   ];
-  const socSummary = dashboard?.summary;
-  const socCards = [
-    ["Critical alerts", socSummary?.critical_alerts],
-    ["Active incidents", socSummary?.active_incidents],
-    ["Open alerts", socSummary?.open_alerts],
-    ["Recovered incidents", socSummary?.recovered_incidents],
-  ];
-  const topologyView = location.pathname.endsWith("/topology");
-  const analyticsView = location.pathname.endsWith("/analytics");
+  const navLink = (path) => `${basePath}${path ? `/${path}` : ""}`;
+  const featureContent = activeSection === "topology" || activeSection === "devices" ? (
+    <TopologyWorkspace isAdmin={isAdmin} />
+  ) : activeSection === "analytics" ? (
+    <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
+  ) : activeSection === "monitoring" ? (
+    <MonitoringView
+      isAdmin={isAdmin}
+      system={dashboard?.system}
+      monitoring={monitoring}
+      observations={monitoringObservations}
+      busy={busy}
+      onAction={monitoringAction}
+    />
+  ) : activeSection === "alerts" ? (
+    <AlertsView alerts={alerts} busy={busy} onAction={alertAction} />
+  ) : activeSection === "incidents" ? (
+    <IncidentsView incidents={incidents} isAdmin={isAdmin} busy={busy} onAction={incidentAction} />
+  ) : activeSection === "recovery" ? (
+    <RecoveryView incidents={incidents} metrics={recoveryMetrics} />
+  ) : activeSection === "reports" ? (
+    <ReportsView />
+  ) : activeSection === "settings" && isAdmin ? (
+    <SettingsView system={dashboard?.system} monitoring={monitoring} />
+  ) : null;
 
   return (
-    <main className="dashboard-shell">
-      <aside className="dashboard-sidebar" aria-label="Primary navigation">
-        <div className="dashboard-brand">
-          <span className="mini-core" aria-hidden="true" />
-          <strong>FRIDAY</strong>
-        </div>
-        <nav>
-          <span className="nav-active">{isAdmin ? "Command Centre" : "SOC Overview"}</span>
-          {analyticsView ? (
-            <section className="analytics-workspace">
-              <header className="analytics-toolbar">
-                <div>
-                  <p className="dashboard-kicker">HISTORICAL PERFORMANCE</p>
-                  <h2>Recovery Analytics</h2>
-                </div>
-                <div>
-                  <select
-                    aria-label="Analytics date range"
-                    value={analyticsDays}
-                    onChange={(event) => setAnalyticsDays(event.target.value)}
-                  >
-                    <option value="7">Last 7 days</option>
-                    <option value="30">Last 30 days</option>
-                    <option value="90">Last 90 days</option>
-                    <option value="365">Last year</option>
-                  </select>
-                  <a href="/api/reports/incidents.csv" download>Export CSV</a>
-                </div>
-              </header>
-
-              <div className="analytics-grid">
-                <article className="command-panel">
-                  <header>
-                    <div>
-                      <p>Incident severity</p>
-                      <h2>Distribution</h2>
-                    </div>
-                  </header>
-                  <div className="analytics-bars">
-                    {Object.entries(analytics?.severity_distribution || {}).length === 0 ? (
-                      <span>No severity records</span>
-                    ) : (
-                      Object.entries(analytics.severity_distribution).map(([severity, count]) => (
-                        <div className="analytics-bar" key={severity}>
-                          <span>{severity}</span>
-                          <div><i style={{ width: `${Math.max(8, count * 18)}%` }} /></div>
-                          <strong>{count}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </article>
-
-                <article className="command-panel">
-                  <header>
-                    <div>
-                      <p>Persisted incidents</p>
-                      <h2>Recovery Trends</h2>
-                    </div>
-                  </header>
-                  <div className="analytics-bars">
-                    {Object.entries(analytics?.recovery_trends || {}).length === 0 ? (
-                      <span>No incident trend records</span>
-                    ) : (
-                      Object.entries(analytics.recovery_trends).map(([date, trend]) => (
-                        <div className="analytics-bar" key={date}>
-                          <span>{date}</span>
-                          <div><i style={{ width: `${Math.max(8, trend.incidents * 18)}%` }} /></div>
-                          <strong>{trend.verified}/{trend.failed}/{trend.incidents}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </article>
-              </div>
-            </section>
-          ) : topologyView ? (
-            <TopologyWorkspace isAdmin={isAdmin} />
-          ) : isAdmin ? (
-            <>
-              <button type="button" onClick={() => navigate("/admin/topology")}>Network Topology</button>
-              <span>Device Management</span>
-              <span>Live Monitoring</span>
-              <span>Recovery Engine</span>
-              <span>Incident Management</span>
-              <span>Alert Centre</span>
-              <button type="button" onClick={() => navigate("/admin/analytics")}>Analytics</button>
-              <span>User Management</span>
-              <span>Reports</span>
-              <span>System Settings</span>
-              <span>Audit Logs</span>
-            </>
-          ) : (
-            <>
-              <span>Live Monitoring</span>
-              <button type="button" onClick={() => navigate("/analyst/topology")}>Network Topology</button>
-              <span>Threat Alerts</span>
-              <span>Incident Investigation</span>
-              <span>Recovery Operations</span>
-              <span>Recovery History</span>
-              <button type="button" onClick={() => navigate("/analyst/analytics")}>Performance Reports</button>
-            </>
-          )}
-        </nav>
-      </aside>
-
-      <section className="dashboard-content">
-        <header className="dashboard-header">
-          <div>
-            <p className="dashboard-kicker">FRIDAY AI / SIMULATION MODE</p>
-            <h1>{isAdmin ? "Administrator Command Centre" : "Security Analyst SOC"}</h1>
-          </div>
-          <div className="dashboard-header-actions">
-            <time className="dashboard-clock" dateTime={clock.toISOString()}>
-              {clock.toLocaleString()}
-            </time>
-            <button className="notification-button" type="button" aria-label="Notifications">
-              <span aria-hidden="true">{realtimeEventCount}</span>
-            </button>
-            <div className="dashboard-user">
-              <div>
-                <strong>{user?.username}</strong>
-                <span>{isAdmin ? "Administrator" : "Security Analyst"}</span>
-              </div>
-              <button type="button" onClick={logout}>Logout</button>
-            </div>
-          </div>
-        </header>
-
-        {isAdmin ? (
-          <>
-            <div className="system-status-strip" aria-label="System status">
-              <span><i className="status-dot" /> Mode: {system?.mode || "UNKNOWN"}</span>
-              <span>Network engine: {system?.network_engine || "UNAVAILABLE"}</span>
-              <span>Monitoring: {system?.monitoring || "UNAVAILABLE"}</span>
-              <span>Recovery: {system?.recovery || "UNAVAILABLE"}</span>
-              <span>Thread: {monitoring?.running ? "RUNNING" : "STOPPED"}</span>
-            </div>
-
-            <div className="monitoring-controls">
-              <button type="button" onClick={() => monitoringAction("start")} disabled={monitoring?.running}>
-                Start monitor
-              </button>
-              <button type="button" onClick={() => monitoringAction("check")}>
-                Run check
-              </button>
-              <button type="button" onClick={() => monitoringAction("stop")} disabled={!monitoring?.running}>
-                Stop monitor
-              </button>
-              <span>
-                Interval {monitoring?.interval_seconds ?? "—"}s / Failure threshold {monitoring?.failure_threshold ?? "—"}
-              </span>
-            </div>
-
-            <section className="metric-grid" aria-label="Network metrics">
-              {metricCards.map(([label, value]) => (
-                <article className="metric-card" key={label}>
-                  <span>{label}</span>
-                  <strong>{value === null || value === undefined ? "—" : value}</strong>
-                </article>
-              ))}
-            </section>
-
-            <section className="command-grid">
-              <article className="command-panel topology-panel">
-                <header>
-                  <div>
-                    <p>Live network command</p>
-                    <h2>Topology</h2>
-                  </div>
-                  <span className="panel-mode">SIMULATION</span>
-                </header>
-                <div className="topology-empty">
-                  <div className="dashboard-radar" aria-hidden="true"><span /></div>
-                  <p>Network engine not initialized</p>
-                  <small>No topology state is available.</small>
-                </div>
-              </article>
-
-              <article className="command-panel activity-panel">
-                <header>
-                  <div>
-                    <p>FRIDAY AI system activity</p>
-                    <h2>Event Stream</h2>
-                  </div>
-                </header>
-                <div className="activity-empty">
-                  {alerts.length === 0 ? (
-                    <>
-                      <span>No recorded alerts</span>
-                      <small>Alerts appear only after a detected application event.</small>
-                    </>
-                  ) : (
-                    alerts.slice(0, 6).map((alert) => (
-                      <div className="record-row" key={alert.id}>
-                        <strong>{alert.title}</strong>
-                        <small>{alert.severity} / {alert.status}</small>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </article>
-            </section>
-          </>
-        ) : (
-          <>
-            <div className="system-status-strip" aria-label="SOC system status">
-              <span><i className="status-dot" /> Network: {dashboard?.system?.network_health || "UNKNOWN"}</span>
-              <span>Monitoring: {dashboard?.system?.monitoring || "UNAVAILABLE"}</span>
-              <span>Mode: {dashboard?.system?.mode || "UNKNOWN"}</span>
-              <span>Thread: {monitoring?.running ? "RUNNING" : "STOPPED"}</span>
-            </div>
-
-            <section className="metric-grid soc-grid" aria-label="SOC summary">
-              {socCards.map(([label, value]) => (
-                <article className="metric-card" key={label}>
-                  <span>{label}</span>
-                  <strong>{value === null || value === undefined ? "—" : value}</strong>
-                </article>
-              ))}
-            </section>
-
-            <section className="command-grid soc-command-grid">
-              <article className="command-panel topology-panel">
-                <header>
-                  <div>
-                    <p>Operational view</p>
-                    <h2>Network Health</h2>
-                  </div>
-                  <span className="panel-mode">MONITORING OFF</span>
-                </header>
-                <div className="topology-empty">
-                  <div className="dashboard-radar" aria-hidden="true"><span /></div>
-                  <p>Network status unavailable</p>
-                  <small>No monitoring observations have been recorded.</small>
-                </div>
-              </article>
-
-              <article className="command-panel activity-panel">
-                <header>
-                  <div>
-                    <p>Security operations</p>
-                    <h2>Alert Queue</h2>
-                  </div>
-                </header>
-                <div className="activity-empty">
-                  {alerts.filter((alert) => alert.status !== "RESOLVED").length === 0 ? (
-                    <>
-                      <span>No active alerts</span>
-                      <small>Alerts require actual detection data.</small>
-                    </>
-                  ) : (
-                    alerts
-                      .filter((alert) => alert.status !== "RESOLVED")
-                      .slice(0, 6)
-                      .map((alert) => (
-                        <div className="record-row" key={alert.id}>
-                          <strong>{alert.title}</strong>
-                          <small>{alert.severity} / {alert.status}</small>
-                        </div>
-                      ))
-                  )}
-                </div>
-              </article>
-            </section>
-
-            <section className="soc-bottom-grid">
-              <article className="command-panel">
-                <header>
-                  <div>
-                    <p>Investigation queue</p>
-                    <h2>Active Incidents</h2>
-                  </div>
-                </header>
-                <div className="activity-empty">
-                  {incidents.length === 0 ? (
-                    <>
-                      <span>No incidents</span>
-                      <small>Incident records are created only after a confirmed failure.</small>
-                    </>
-                  ) : (
-                    incidents.slice(0, 6).map((incident) => (
-                      <div className="record-row" key={incident.id}>
-                        <strong>{incident.category}</strong>
-                        <small>{incident.status} / {incident.affected_component_id}</small>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </article>
-              <article className="command-panel">
-                <header>
-                  <div>
-                    <p>Recovery operations</p>
-                    <h2>Recent Recoveries</h2>
-                  </div>
-                </header>
-                <div className="activity-empty">
-                  {incidents.filter((incident) => incident.status === "RECOVERY_VERIFIED").length === 0 ? (
-                    <>
-                      <span>No recovery history</span>
-                      <small>Verified recoveries will appear here.</small>
-                    </>
-                  ) : (
-                    incidents
-                      .filter((incident) => incident.status === "RECOVERY_VERIFIED")
-                      .slice(0, 6)
-                      .map((incident) => (
-                        <div className="record-row" key={incident.id}>
-                          <strong>{incident.affected_component_id}</strong>
-                          <small>{incident.total_recovery_ms?.toFixed(3)} ms</small>
-                        </div>
-                      ))
-                  )}
-                </div>
-              </article>
-            </section>
-          </>
-        )}
-      </section>
-    </main>
+    <JarvisDashboard
+      user={user}
+      role={role}
+      dashboard={dashboard}
+      topology={topology}
+      monitoring={monitoring}
+      alerts={alerts}
+      incidents={incidents}
+      busy={busy}
+      loading={!dashboard && !pageError}
+      activeSection={activeSection}
+      pageTitle={pageTitle}
+      pageError={pageError}
+      notice={notice}
+      featureContent={featureContent}
+      onNavigate={(section) => navigate(navLink(section))}
+      onLogout={logout}
+      onRefresh={() => refreshData().catch((error) => setPageError(error.message))}
+      onMonitoringAction={monitoringAction}
+      onAlertAction={alertAction}
+    />
   );
+}
+
+function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onMonitoringAction }) {
+  const metrics = dashboard?.metrics;
+  const cards = isAdmin
+    ? [
+      ["Total devices", metrics?.total_devices],
+      ["Online devices", metrics?.online_devices],
+      ["Offline devices", metrics?.offline_devices],
+      ["Active links", metrics?.active_links],
+      ["Active incidents", metrics?.active_incidents],
+      ["Successful recoveries", metrics?.successful_recoveries],
+      ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
+      ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
+    ]
+    : [
+      ["Critical alerts", dashboard?.summary?.critical_alerts],
+      ["Active incidents", dashboard?.summary?.active_incidents],
+      ["Open alerts", dashboard?.summary?.open_alerts],
+      ["Recovered incidents", dashboard?.summary?.recovered_incidents],
+    ];
+  const topology = dashboard?.topology;
+  const activity = isAdmin ? dashboard?.activity || [] : alerts;
+
+  return (
+    <>
+      <SystemStatus system={dashboard?.system} monitoring={monitoring} isAdmin={isAdmin} />
+      {isAdmin && (
+        <MonitoringControls
+          monitoring={monitoring}
+          busy={busy}
+          onAction={onMonitoringAction}
+        />
+      )}
+      <section className={`metric-grid ${isAdmin ? "" : "soc-grid"}`} aria-label="Network metrics">
+        {cards.map(([label, value]) => (
+          <article className="metric-card" key={label}>
+            <span>{label}</span>
+            <strong>{value ?? "—"}</strong>
+          </article>
+        ))}
+      </section>
+      <section className="command-grid">
+        <article className="command-panel topology-panel">
+          <header>
+            <div><p>Persisted network state</p><h2>Topology</h2></div>
+            <span className="panel-mode">SIMULATION</span>
+          </header>
+          {topology?.devices?.length ? (
+            <div className="dashboard-topology-summary">
+              <p>{topology.devices.length} devices · {topology.links.length} links</p>
+              <p>Primary route: {topology.primary_route?.join(" → ") || "Unavailable"}</p>
+              <p>Active route: {topology.active_route?.join(" → ") || "Unavailable"}</p>
+              <NavLink to={`${isAdmin ? "/admin" : "/analyst"}/topology`}>Open topology workspace</NavLink>
+            </div>
+          ) : (
+            <EmptyState title="No topology devices" detail="Add devices to create a network map." />
+          )}
+        </article>
+        <article className="command-panel activity-panel">
+          <header><div><p>Recorded application events</p><h2>Alerts</h2></div></header>
+          <div className="activity-empty">
+            {activity.length === 0 ? (
+              <EmptyState title="No recorded alerts" detail="Alerts appear only after a real application event." />
+            ) : activity.slice(0, 6).map((alert) => (
+              <div className="record-row" key={alert.id}>
+                <strong>{alert.title}</strong>
+                <small>{alert.severity} / {alert.status}</small>
+              </div>
+            ))}
+          </div>
+        </article>
+      </section>
+      {!isAdmin && (
+        <section className="soc-bottom-grid">
+          <RecordPanel title="Active incidents" kicker="Investigation queue" records={incidents.slice(0, 6).map((incident) => ({
+            id: incident.id,
+            title: incident.category,
+            detail: `${incident.status} / ${incident.affected_component_id}`,
+          }))} empty="No confirmed incidents." />
+          <RecordPanel title="Verified recoveries" kicker="Recovery history" records={incidents
+            .filter((incident) => incident.status === "RECOVERY_VERIFIED")
+            .slice(0, 6)
+            .map((incident) => ({
+              id: incident.id,
+              title: incident.affected_component_id,
+              detail: formatMilliseconds(incident.total_recovery_ms),
+            }))} empty="No verified recoveries." />
+        </section>
+      )}
+    </>
+  );
+}
+
+function SystemStatus({ system, monitoring, isAdmin }) {
+  return (
+    <div className="system-status-strip" aria-label="System status">
+      <span><i className="status-dot" /> Mode: {system?.mode || "UNAVAILABLE"}</span>
+      <span>Network engine: {system?.network_engine || system?.network_health || "UNAVAILABLE"}</span>
+      <span>Monitoring: {system?.monitoring || "UNAVAILABLE"}</span>
+      {isAdmin && <span>Recovery: {system?.recovery || "UNAVAILABLE"}</span>}
+      <span>Thread: {monitoring?.running ? "RUNNING" : monitoring ? "STOPPED" : "UNAVAILABLE"}</span>
+    </div>
+  );
+}
+
+function MonitoringControls({ monitoring, busy, onAction, isAdmin = true }) {
+  return (
+    <div className="monitoring-controls">
+      {isAdmin && (
+        <>
+          <button type="button" onClick={() => onAction("start")} disabled={busy || monitoring?.running}>Start monitoring</button>
+          <button type="button" onClick={() => onAction("stop")} disabled={busy || !monitoring?.running}>Stop monitoring</button>
+        </>
+      )}
+      <button type="button" onClick={() => onAction("check")} disabled={busy}>Run health check</button>
+      <span>
+        Interval {monitoring?.interval_seconds ?? "—"}s / Failure threshold {monitoring?.failure_threshold ?? "—"}
+      </span>
+      {monitoring?.last_error && <span className="monitoring-error">Worker error: {monitoring.last_error}</span>}
+    </div>
+  );
+}
+
+function MonitoringView({ isAdmin, system, monitoring, observations, busy, onAction }) {
+  return (
+    <section className="dashboard-page">
+      <SystemStatus system={system} monitoring={monitoring} isAdmin={isAdmin} />
+      <MonitoringControls monitoring={monitoring} busy={busy} onAction={onAction} isAdmin={isAdmin} />
+      {monitoring?.last_error && <div className="dashboard-message dashboard-error" role="alert">{monitoring.last_error}</div>}
+      <RecordPanel
+        title="Latest health-check observations"
+        kicker="Persisted monitoring results"
+        records={observations.map((observation) => ({
+          id: observation.id,
+          title: `${observation.component_type} · ${observation.component_id}`,
+          detail: `${observation.status} · ${observation.observed_at}`,
+        }))}
+        empty="Run a health check to record component observations."
+      />
+    </section>
+  );
+}
+
+function AlertsView({ alerts, busy, onAction }) {
+  return (
+    <RecordPanel
+      title="Alert queue"
+      kicker="Persisted detections"
+      records={alerts.map((alert) => ({
+        id: alert.id,
+        title: alert.title,
+        detail: `${alert.severity} · ${alert.status} · ${alert.affected_component}`,
+        description: alert.description,
+        actions: alert.status === "OPEN"
+          ? [{ label: "Acknowledge", action: "acknowledge" }, { label: "Resolve", action: "resolve" }]
+          : alert.status !== "RESOLVED"
+            ? [{ label: "Resolve", action: "resolve" }]
+            : [],
+      }))}
+      empty="No alerts have been recorded."
+      busy={busy}
+      onAction={onAction}
+    />
+  );
+}
+
+function IncidentsView({ incidents, isAdmin, busy, onAction }) {
+  return (
+    <RecordPanel
+      title="Incident investigation"
+      kicker="Confirmed application events"
+      records={incidents.map((incident) => ({
+        id: incident.id,
+        title: `${incident.category} · ${incident.affected_component_id}`,
+        detail: `${incident.severity} · ${incident.status} · ${incident.created_at}`,
+        description: incident.active_route
+          ? `Active route: ${incident.active_route.join(" → ")}`
+          : "No active alternate route was recorded.",
+        actions: [
+          ...(["RECOVERING", "RECOVERY_FAILED"].includes(incident.status)
+            ? [{ label: "Verify recovery", action: "verify" }]
+            : []),
+          ...(isAdmin && ["RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED"].includes(incident.status)
+            ? [{ label: "Close incident", action: "close" }]
+            : []),
+        ],
+      }))}
+      empty="No incidents have been recorded."
+      busy={busy}
+      onAction={onAction}
+    />
+  );
+}
+
+function RecoveryView({ incidents, metrics }) {
+  return (
+    <section className="dashboard-page">
+      <div className="metric-grid soc-grid">
+        {[
+          ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
+          ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
+          ["Successful recoveries", metrics?.successful_recoveries],
+          ["Failed recoveries", metrics?.failed_recoveries],
+        ].map(([label, value]) => (
+          <article className="metric-card" key={label}><span>{label}</span><strong>{value ?? "—"}</strong></article>
+        ))}
+      </div>
+      <RecordPanel
+        title="Recovery timeline"
+        kicker="Measured from recorded incident events"
+        records={incidents.map((incident) => ({
+          id: incident.id,
+          title: `${incident.affected_component_id} · ${incident.status}`,
+          detail: `Detected ${formatMilliseconds(incident.detection_ms)} · Verified ${formatMilliseconds(incident.recovery_verification_ms)} · Total ${formatMilliseconds(incident.total_recovery_ms)}`,
+          description: incident.backup_route ? `Alternate route: ${incident.backup_route.join(" → ")}` : "No alternate route was recorded.",
+        }))}
+        empty="No recovery events have been recorded."
+      />
+    </section>
+  );
+}
+
+function AnalyticsView({ analytics, days, onDaysChange }) {
+  const severity = Object.entries(analytics?.severity_distribution || {});
+  const trends = Object.entries(analytics?.recovery_trends || {});
+  return (
+    <section className="analytics-workspace">
+      <header className="analytics-toolbar">
+        <div><p className="dashboard-kicker">HISTORICAL PERFORMANCE</p><h2>Recovery Analytics</h2></div>
+        <div>
+          <label className="visually-hidden" htmlFor="analytics-days">Analytics date range</label>
+          <select id="analytics-days" value={days} onChange={(event) => onDaysChange(event.target.value)}>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+          </select>
+          <a href="/api/reports/incidents.csv" download>Export CSV</a>
+        </div>
+      </header>
+      <div className="analytics-grid">
+        <article className="command-panel">
+          <header><div><p>Incident severity</p><h2>Distribution</h2></div></header>
+          <AnalyticsBars entries={severity} value={(count) => count} empty="No severity records." />
+        </article>
+        <article className="command-panel">
+          <header><div><p>Persisted incidents</p><h2>Recovery Trends</h2></div></header>
+          <AnalyticsBars
+            entries={trends}
+            value={(trend) => trend.incidents}
+            renderValue={(trend) => `${trend.verified}/${trend.failed}/${trend.incidents}`}
+            empty="No incident trend records."
+          />
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function AnalyticsBars({ entries, value, renderValue, empty }) {
+  const maximum = Math.max(1, ...entries.map(([, item]) => value(item)));
+  return (
+    <div className="analytics-bars">
+      {!entries.length ? <span>{empty}</span> : entries.map(([label, item]) => (
+        <div className="analytics-bar" key={label}>
+          <span>{label}</span>
+          <div><i style={{ width: `${Math.max(4, value(item) / maximum * 100)}%` }} /></div>
+          <strong>{renderValue ? renderValue(item) : value(item)}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ReportsView() {
+  return (
+    <section className="command-panel report-panel">
+      <header><div><p>Export persisted records</p><h2>Incident reports</h2></div></header>
+      <p>Download a CSV containing incident status and recorded detection, failover, and recovery timings.</p>
+      <a href="/api/reports/incidents.csv" download>Download incident CSV</a>
+    </section>
+  );
+}
+
+function SettingsView({ system, monitoring }) {
+  return (
+    <section className="command-panel settings-panel">
+      <header><div><p>Application configuration</p><h2>Runtime status</h2></div></header>
+      <dl>
+        <div><dt>Network mode</dt><dd>{system?.mode || "Unavailable"}</dd></div>
+        <div><dt>Engine</dt><dd>{system?.network_engine || "Unavailable"}</dd></div>
+        <div><dt>Monitoring interval</dt><dd>{monitoring?.interval_seconds ?? "Unavailable"} seconds</dd></div>
+        <div><dt>Failure threshold</dt><dd>{monitoring?.failure_threshold ?? "Unavailable"} checks</dd></div>
+      </dl>
+      <p>Physical network control is not configured. Changes in this workspace affect simulation state only.</p>
+    </section>
+  );
+}
+
+function RecordPanel({ title, kicker, records, empty, busy, onAction }) {
+  return (
+    <article className="command-panel record-panel">
+      <header><div><p>{kicker}</p><h2>{title}</h2></div></header>
+      <div className="record-list">
+        {records.length === 0 ? <EmptyState title={empty} /> : records.map((record) => (
+          <div className="record-item" key={record.id}>
+            <div>
+              <strong>{record.title}</strong>
+              {record.detail && <small>{record.detail}</small>}
+              {record.description && <p>{record.description}</p>}
+            </div>
+            {record.actions?.length > 0 && (
+              <div className="record-actions">
+                {record.actions.map(({ label, action }) => (
+                  <button
+                    type="button"
+                    key={action}
+                    disabled={busy}
+                    onClick={() => onAction(record.id, action)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </article>
+  );
+}
+
+function EmptyState({ title, detail }) {
+  return <div className="empty-state"><strong>{title}</strong>{detail && <small>{detail}</small>}</div>;
+}
+
+function formatMilliseconds(value) {
+  return value === null || value === undefined ? "—" : `${value} ms`;
 }
