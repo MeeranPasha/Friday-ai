@@ -1,7 +1,7 @@
 from sqlalchemy import select
 
 from src.app.extensions import db
-from src.app.models import NetworkLink
+from src.app.models import Alert, Incident, NetworkLink
 
 
 def test_admin_can_reset_topology(client):
@@ -123,6 +123,40 @@ def test_simulated_failure_verification_and_link_restore(app, client):
     assert restored.status_code == 200
     assert restored.json["link"]["status"] == "HEALTHY"
     assert app.extensions["friday_network_engine"].graph().has_edge("s1", "s2")
+
+
+def test_restoring_link_resolves_link_incident_and_alert(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link_id = link.id
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": link_id},
+    )
+    assert failed.status_code == 201
+    incident_id = failed.json["incident"]["id"]
+
+    restored = client.post(f"/api/topology/links/{link_id}/restore", headers=headers)
+    assert restored.status_code == 200
+    assert restored.json["link"]["status"] == "HEALTHY"
+    assert len(restored.json["restored_incidents"]) == 1
+
+    with app.app_context():
+        incident = db.session.get(Incident, incident_id)
+        assert incident.status == "RECOVERY_VERIFIED"
+        alerts = db.session.scalars(
+            select(Alert).where(Alert.incident_id == incident_id)
+        ).all()
+        assert any(alert.category == "LINK_FAILURE" and alert.status == "RESOLVED" for alert in alerts)
+        assert any(alert.category == "NETWORK_RECOVERED" and alert.status == "OPEN" for alert in alerts)
 
 
 def test_monitoring_worker_start_is_idempotent_and_stops(app, client, monkeypatch):

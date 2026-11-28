@@ -327,6 +327,7 @@ export default function TopologyWorkspace({ isAdmin }) {
       });
       setNotice(`Link ${selectedLink.source} — ${selectedLink.target} restored in simulation.`);
       await loadTopology();
+      await loadIncidents();
     } catch (requestError) {
       setError(requestError.message);
     } finally {

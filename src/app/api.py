@@ -242,7 +242,44 @@ def simulate_failure():
         )
     )
     if existing:
-        return jsonify({"incident": existing.to_dict(), "duplicate_suppressed": True}), 200
+        stale = False
+        if component_type == "LINK":
+            if requested_link_id is not None:
+                stale_link = requested_link
+            else:
+                source, separator, target = component_id.partition("-")
+                stale_link = db.session.scalar(
+                    select(NetworkLink).where(
+                        NetworkLink.source_id == source,
+                        NetworkLink.target_id == target,
+                    )
+                ) if separator else None
+                if stale_link is None and separator:
+                    stale_link = db.session.scalar(
+                        select(NetworkLink).where(
+                            NetworkLink.source_id == target,
+                            NetworkLink.target_id == source,
+                        )
+                    )
+            stale = not stale_link or stale_link.status not in FAILED_COMPONENT_STATES
+        elif component_type == "DEVICE":
+            stale_device = db.session.scalar(
+                select(NetworkDevice).where(NetworkDevice.device_id == component_id)
+            )
+            stale = not stale_device or stale_device.status not in FAILED_COMPONENT_STATES
+        if not stale:
+            return jsonify({"incident": existing.to_dict(), "duplicate_suppressed": True}), 200
+        existing.status = "INCIDENT_CLOSED"
+        existing.incident_closed_at = utcnow()
+        for alert in db.session.scalars(
+            select(Alert).where(
+                Alert.incident_id == existing.id,
+                Alert.status != "RESOLVED",
+            )
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = utcnow()
+        db.session.commit()
 
     engine = _network_engine()
     engine.refresh()
@@ -403,7 +440,12 @@ def close_incident(incident_id):
         return jsonify({"error": "Incident cannot be closed from its current state"}), 409
     incident.status = "INCIDENT_CLOSED"
     incident.incident_closed_at = utcnow()
+    for alert in db.session.scalars(select(Alert).where(Alert.incident_id == incident.id)).all():
+        if alert.status != "RESOLVED":
+            alert.status = "RESOLVED"
+            alert.resolved_at = utcnow()
     db.session.commit()
+    socketio.emit("friday:event", {"kind": "incident_closed", "incident_id": incident.id})
     return jsonify({"incident": incident.to_dict()})
 
 
@@ -477,6 +519,14 @@ def verify_recovery(incident_id):
         incident.total_recovery_ms = (
             verified_ns - incident.failure_first_observed_ns
         ) / 1_000_000
+        for alert in db.session.scalars(
+            select(Alert).where(
+                Alert.incident_id == incident.id,
+                Alert.status != "RESOLVED",
+            )
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = utcnow()
         db.session.add(
             Alert(
                 incident_id=incident.id,
@@ -1092,9 +1142,74 @@ def restore_topology_link(link_id):
             details=f"Restored simulated link {link.source_id}-{link.target_id}",
         )
     )
+
+    component_ids = {
+        f"{link.source_id}-{link.target_id}",
+        f"{link.target_id}-{link.source_id}",
+    }
+    restored_incidents = db.session.scalars(
+        select(Incident).where(
+            Incident.affected_component_type == "LINK",
+            Incident.affected_component_id.in_(component_ids),
+            Incident.status.in_((
+                "FAILURE_SUSPECTED",
+                "FAILURE_CONFIRMED",
+                "ALERT_GENERATED",
+                "RECOVERING",
+                "RECOVERY_FAILED",
+                "ADMINISTRATOR_INVESTIGATION",
+            )),
+        )
+    ).all()
+    for incident in restored_incidents:
+        verified_ns = time.perf_counter_ns()
+        incident.status = "RECOVERY_VERIFIED"
+        incident.recovery_verified_ns = verified_ns
+        incident.recovery_verification_started_ns = (
+            incident.recovery_verification_started_ns or verified_ns
+        )
+        incident.recovery_verification_ms = (
+            verified_ns - incident.recovery_verification_started_ns
+        ) / 1_000_000
+        incident.total_recovery_ms = (
+            verified_ns - incident.failure_first_observed_ns
+        ) / 1_000_000
+        incident.active_route = incident.backup_route or incident.original_route
+        for alert in db.session.scalars(
+            select(Alert).where(
+                Alert.incident_id == incident.id,
+                Alert.status != "RESOLVED",
+            )
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = utcnow()
+        db.session.add(
+            Alert(
+                incident_id=incident.id,
+                category="NETWORK_RECOVERED",
+                severity="RECOVERY",
+                title="Network link restored",
+                description="The simulated link was restored and the related incident was verified.",
+                affected_component=incident.affected_component_id,
+                recommended_action="Review the recovery timeline and close the incident if complete.",
+                status="OPEN",
+            )
+        )
+
     db.session.commit()
     _network_engine().refresh()
-    return jsonify({"link": link.to_dict()})
+    socketio.emit(
+        "friday:event",
+        {
+            "kind": "link_restored",
+            "link_id": link.id,
+            "restored_incident_ids": [incident.id for incident in restored_incidents],
+        },
+    )
+    return jsonify({
+        "link": link.to_dict(),
+        "restored_incidents": [incident.to_dict() for incident in restored_incidents],
+    })
 
 
 @api_bp.get("/topology/snapshots")
