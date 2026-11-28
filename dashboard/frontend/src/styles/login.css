@@ -431,63 +431,6 @@
   font: 11px "Segoe UI", system-ui, sans-serif;
 }
 
-.login-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 2px 0 18px;
-  color: var(--login-text);
-  font: 12px "Segoe UI", system-ui, sans-serif;
-  letter-spacing: 0.08em;
-}
-
-.login-remember {
-  position: relative;
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-}
-
-.login-remember input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-
-.login-checkbox {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  border: 1px solid var(--login-cyan);
-  border-radius: 2px;
-  transition: background 180ms ease, box-shadow 180ms ease;
-}
-
-.login-checkbox svg {
-  width: 14px;
-  height: 14px;
-  color: var(--login-cyan);
-  opacity: 0;
-  transform: scale(0.4);
-  transition: opacity 180ms ease, transform 180ms ease;
-}
-
-.login-remember input:checked + .login-checkbox {
-  background: rgba(0, 229, 255, 0.15);
-  box-shadow: 0 0 10px rgba(0, 229, 255, 0.4);
-}
-
-.login-remember input:checked + .login-checkbox svg {
-  opacity: 1;
-  transform: none;
-}
-
-.login-remember input:focus-visible + .login-checkbox,
 .login-password-toggle:focus-visible,
 .login-button:focus-visible {
   outline: 2px solid #fff;
@@ -700,7 +643,6 @@
   .login-panel { padding: 26px 20px 22px; }
   .login-panel h2 { font-size: 20px; }
   .login-subtitle { font-size: 10px; }
-  .login-options { flex-wrap: wrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {

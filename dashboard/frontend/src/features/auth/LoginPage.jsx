@@ -286,7 +286,6 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
   const [touched, setTouched] = useState({ identifier: false, password: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -345,7 +344,6 @@ export default function LoginPage() {
         body: JSON.stringify({
           username: identifier.trim(),
           password,
-          remember,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -390,7 +388,6 @@ export default function LoginPage() {
     navigate,
     password,
     passwordError,
-    remember,
     setCsrfToken,
     setUser,
   ]);
@@ -485,23 +482,6 @@ export default function LoginPage() {
               <p id="login-password-error" className="login-field-message" role={touched.password && passwordError ? "alert" : undefined}>
                 {touched.password && passwordError}
               </p>
-            </div>
-
-            <div className="login-options">
-              <label className="login-remember">
-                <input
-                  type="checkbox"
-                  checked={remember}
-                  onChange={(event) => setRemember(event.target.checked)}
-                  disabled={loading}
-                />
-                <span className="login-checkbox" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                    <path d="m5 12 5 5 9-10" />
-                  </svg>
-                </span>
-                REMEMBER ME
-              </label>
             </div>
 
             <button type="submit" className="login-button" disabled={loading} aria-busy={loading}>
