@@ -502,9 +502,6 @@ export default function LoginPage() {
                 </span>
                 REMEMBER ME
               </label>
-              <span className="login-forgot" title="Password reset is not enabled yet">
-                FORGOT PASSWORD?
-              </span>
             </div>
 
             <button type="submit" className="login-button" disabled={loading} aria-busy={loading}>

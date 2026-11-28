@@ -494,16 +494,6 @@
   outline-offset: 3px;
 }
 
-.login-forgot {
-  padding: 6px 0;
-  border-bottom: 1px dotted rgba(141, 166, 181, 0.5);
-  color: var(--login-muted);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  cursor: help;
-  white-space: nowrap;
-}
-
 .login-button {
   position: relative;
   display: flex;
