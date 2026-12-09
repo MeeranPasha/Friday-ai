@@ -350,6 +350,7 @@ function Header({ active, onNav, onMenu, alerts, unread, onRead, onOpenAlert, us
 /* ============================ SIDEBAR ============================ */
 function Sidebar({ collapsed, onCollapse, open, active, onSelect, system, monitoring, role }) {
   const sys = [
+    { name: "Network Health", state: system?.network_health || "UNKNOWN", tone: system?.network_health === "HEALTHY" ? "ok" : system?.network_health === "CRITICAL" || system?.network_health === "OFFLINE" ? "crit" : "warn" },
     { name: "Network Engine", state: system?.network_engine || "UNAVAILABLE", tone: system?.network_engine === "INITIALIZED" ? "ok" : "crit" },
     { name: "Monitoring", state: system?.monitoring || "UNAVAILABLE", tone: system?.monitoring === "RUNNING" ? "ok" : "warn" },
     { name: "Recovery", state: system?.recovery || "SIMULATION", tone: "warn" },
@@ -419,11 +420,15 @@ function MetricCard({ label, value, unit, lines, tone, spark, color, sid, delay,
 }
 
 const MetricsRow = memo(function MetricsRow({ metrics, loading }) {
-  const systemHealth = metrics?.total_devices == null
-    ? "—"
-    : metrics.total_devices === 0
-      ? "EMPTY"
-      : metrics.offline_devices > 0 || metrics.failed_links > 0 ? "DEGRADED" : "HEALTHY";
+  const systemHealth = metrics?.network_health || "UNKNOWN";
+  const healthTone = {
+    HEALTHY: "green",
+    DEGRADED: "amber",
+    RECOVERING: "amber",
+    CRITICAL: "red",
+    OFFLINE: "red",
+    UNKNOWN: "amber",
+  }[systemHealth] || "amber";
   return (
     <section id="sec-top" className="metrics" aria-label="Key metrics">
       <MetricCard delay={0} tone="cyan" label="TOTAL NETWORK DEVICES"
@@ -444,9 +449,9 @@ const MetricsRow = memo(function MetricsRow({ metrics, loading }) {
       <MetricCard delay={400} tone="cyan" label="SUCCESSFUL RECOVERIES"
         value={loading ? "…" : metrics?.successful_recoveries ?? "—"}
         lines={<span>Verified incident recovery events</span>} />
-      <MetricCard delay={480} tone={systemHealth === "DEGRADED" ? "amber" : "green"} label="NETWORK HEALTH"
+      <MetricCard delay={480} tone={healthTone} label="NETWORK HEALTH"
         value={loading ? "…" : systemHealth}
-        lines={<span>Derived from persisted device and link states</span>} />
+        lines={<span>Authoritative backend connectivity and monitoring state</span>} />
     </section>
   );
 });

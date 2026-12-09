@@ -223,6 +223,12 @@ class Incident(db.Model):
     alert_created_ns: Mapped[int | None] = mapped_column(nullable=True)
     alert_generation_ms: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    resolution = db.relationship(
+        "IncidentResolution",
+        back_populates="incident",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
     def to_dict(self):
         return {
@@ -250,7 +256,44 @@ class Incident(db.Model):
             "total_recovery_ms": self.total_recovery_ms,
             "alert_created_at": self.alert_created_at.isoformat() if self.alert_created_at else None,
             "alert_generation_ms": self.alert_generation_ms,
+            "resolution": self.resolution.to_dict() if self.resolution else None,
         }
+
+
+class IncidentResolution(db.Model):
+    __tablename__ = "incident_resolutions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_id: Mapped[int] = mapped_column(
+        db.ForeignKey("incidents.id"),
+        unique=True,
+        nullable=False,
+    )
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    note: Mapped[str] = mapped_column(String(1000), nullable=False)
+    resolved_by_id: Mapped[int | None] = mapped_column(
+        db.ForeignKey("users.id"),
+        nullable=True,
+    )
+    resolved_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    incident = db.relationship("Incident", back_populates="resolution")
+    resolved_by = db.relationship("User")
+
+    def to_dict(self):
+        return {
+            "method": self.method,
+            "note": self.note,
+            "resolved_by": self.resolved_by.username if self.resolved_by else None,
+            "resolved_at": self.resolved_at.isoformat(),
+        }
+
+
+class SystemSetting(db.Model):
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[str] = mapped_column(String(500), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
 
 
 class RecoveryVerification(db.Model):

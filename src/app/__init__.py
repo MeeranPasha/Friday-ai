@@ -2,7 +2,7 @@ import os
 import secrets
 import atexit
 
-from sqlalchemy import select, or_
+from sqlalchemy import select
 from sqlalchemy import text
 
 from flask import Flask
@@ -14,7 +14,7 @@ from .cli import register_cli
 from .config import AppConfig
 from .extensions import db, login_manager, socketio
 from .errors import register_error_handlers
-from .models import Role, User, NetworkDevice, NetworkLink
+from .models import Role, User
 from .network import NetworkEngine
 from .network.monitoring import MonitoringService
 from .network.adapters import RealNetworkAdapter, SimulationAdapter
@@ -92,20 +92,6 @@ def create_app(test_config=None):
                 if column not in link_columns:
                     db.session.execute(text(statement))
             db.session.commit()
-        from sqlalchemy import delete, or_
-        default_ids = ("h1", "h2", "s1", "s2", "s3", "s4")
-        db.session.execute(
-            delete(NetworkLink).where(
-                or_(
-                    NetworkLink.source_id.in_(default_ids),
-                    NetworkLink.target_id.in_(default_ids),
-                )
-            )
-        )
-        db.session.execute(
-            delete(NetworkDevice).where(NetworkDevice.device_id.in_(default_ids))
-        )
-        db.session.commit()
         for role_name in ("ADMINISTRATOR", "SECURITY_ANALYST"):
             if db.session.scalar(select(Role).where(Role.name == role_name)) is None:
                 db.session.add(Role(name=role_name))

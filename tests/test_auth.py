@@ -180,7 +180,7 @@ def test_analyst_dashboard_reports_live_state(client):
     login(client, "analyst", "AnalystPassword123!")
     response = client.get("/api/analyst/dashboard")
     assert response.status_code == 200
-    assert response.json["system"]["network_health"] == "HEALTHY"
+    assert response.json["system"]["network_health"] == "UNKNOWN"
     assert response.json["alerts"] == []
     assert response.json["incidents"] == []
 
@@ -321,9 +321,71 @@ def test_admin_can_close_confirmed_incident(client):
     closed = client.post(
         f"/api/incidents/{incident_id}/close",
         headers={"X-CSRF-Token": token},
+        json={"note": "The endpoint failure was reviewed and contained."},
     )
     assert closed.status_code == 200
     assert closed.json["incident"]["status"] == "INCIDENT_CLOSED"
+    assert closed.json["incident"]["resolution"]["method"] == "MANUAL"
+    assert closed.json["incident"]["resolution"]["resolved_by"] == "admin"
+
+
+def test_manual_incident_resolution_requires_a_note(client):
+    login_response = login(client, "analyst", "AnalystPassword123!")
+    token = login_response.json["csrf_token"]
+    created = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "DEVICE", "component_id": "h2"},
+    )
+    incident_id = created.json["incident"]["id"]
+
+    missing_note = client.post(
+        f"/api/incidents/{incident_id}/close",
+        headers={"X-CSRF-Token": token},
+        json={"note": " "},
+    )
+    assert missing_note.status_code == 400
+
+    resolved = client.post(
+        f"/api/incidents/{incident_id}/close",
+        headers={"X-CSRF-Token": token},
+        json={"note": "Investigated and documented; endpoint remains unavailable."},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json["incident"]["resolution"]["resolved_by"] == "analyst"
+
+
+def test_auto_resolve_requires_verified_recovery_and_is_admin_only(client):
+    analyst = login(client, "analyst", "AnalystPassword123!")
+    denied = client.put(
+        "/api/settings/auto-resolve",
+        headers={"X-CSRF-Token": analyst.json["csrf_token"]},
+        json={"enabled": True},
+    )
+    assert denied.status_code == 403
+
+    admin = login(client, "admin", "AdminPassword123!")
+    token = admin.json["csrf_token"]
+    enabled = client.put(
+        "/api/settings/auto-resolve",
+        headers={"X-CSRF-Token": token},
+        json={"enabled": True},
+    )
+    assert enabled.status_code == 200
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers={"X-CSRF-Token": token},
+        json={"component_type": "LINK", "component_id": "s1-s2"},
+    )
+    incident_id = failed.json["incident"]["id"]
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers={"X-CSRF-Token": token},
+    )
+    assert verified.status_code == 200
+    assert verified.json["incident"]["status"] == "INCIDENT_CLOSED"
+    assert verified.json["incident"]["resolution"]["method"] == "AUTO"
 
 
 def test_link_failover_can_be_verified(client):

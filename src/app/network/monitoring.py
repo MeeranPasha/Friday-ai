@@ -1,7 +1,7 @@
 import threading
 import time
 
-from ..extensions import db, socketio
+from ..extensions import db
 from ..models import (
     Alert,
     AuditLog,
@@ -14,6 +14,13 @@ from ..models import (
 )
 from sqlalchemy import select
 from .engine import NetworkEngine
+from .state import (
+    auto_resolve_enabled,
+    emit_network_event,
+    emit_network_health_if_changed,
+    record_auto_resolution,
+    resolve_incident,
+)
 
 
 FAILED_STATES = {
@@ -98,7 +105,11 @@ class MonitoringService:
 
             links = db.session.scalars(select(NetworkLink)).all()
             for link in links:
-                status = "FAILED" if link.status in FAILED_STATES else "HEALTHY"
+                status = (
+                    "FAILED"
+                    if link.status in FAILED_STATES or link.administrative_state != "UP"
+                    else "HEALTHY"
+                )
                 key = ("LINK", f"{link.source_id}-{link.target_id}")
                 status = self._confirm_status(key, status)
                 if status == "FAILED":
@@ -126,6 +137,8 @@ class MonitoringService:
                 )
             self._advance_recoveries()
             self.last_check_at = observations[-1].observed_at.isoformat() if observations else None
+            self.last_error = None
+            emit_network_health_if_changed()
             return [observation.to_dict() for observation in observations]
 
     def _confirm_status(self, key, observed_status):
@@ -162,6 +175,29 @@ class MonitoringService:
         )
         if existing:
             return
+        closed_incident = db.session.scalar(
+            select(Incident)
+            .where(
+                Incident.affected_component_type == component_type,
+                Incident.affected_component_id == component_id,
+                Incident.status == "INCIDENT_CLOSED",
+            )
+            .order_by(Incident.created_at.desc())
+            .limit(1)
+        )
+        if closed_incident:
+            recovered_after_incident = db.session.scalar(
+                select(MonitoringObservation.id)
+                .where(
+                    MonitoringObservation.component_type == component_type,
+                    MonitoringObservation.component_id == component_id,
+                    MonitoringObservation.status == "HEALTHY",
+                    MonitoringObservation.observed_at > closed_incident.created_at,
+                )
+                .limit(1)
+            )
+            if recovered_after_incident is None:
+                return
 
         engine = self.app.extensions["friday_network_engine"]
         engine.refresh()
@@ -265,14 +301,11 @@ class MonitoringService:
             )
         )
         db.session.commit()
-        socketio.emit(
-            "friday:event",
-            {
-                "type": "FAILURE_DETECTED",
-                "incident_id": incident.id,
-                "component": component_id,
-                "status": incident.status,
-            },
+        emit_network_event(
+            "incident.created",
+            component_type,
+            component_id,
+            {"incident_id": incident.id, "status": incident.status},
         )
 
     def _mark_verified_incidents_closed(self, component_type, component_id):
@@ -285,7 +318,20 @@ class MonitoringService:
             )
         ).all()
         for incident in incidents:
-            incident.incident_closed_at = utcnow()
+            if auto_resolve_enabled():
+                resolve_incident(
+                    incident,
+                    "AUTO",
+                    "Automatically resolved after recovery verification and component restoration.",
+                )
+                db.session.add(
+                    AuditLog(
+                        action="INCIDENT_AUTO_RESOLVED",
+                        target_type="INCIDENT",
+                        target_id=str(incident.id),
+                        details="Automatically resolved after recovery verification and component restoration.",
+                    )
+                )
 
     def _advance_recoveries(self):
         threshold = max(
@@ -378,6 +424,7 @@ class MonitoringService:
                     status="OPEN",
                 )
             )
+            record_auto_resolution(incident)
             db.session.add(
                 AuditLog(
                     action="MONITORING_RECOVERY_VERIFIED",
@@ -391,13 +438,12 @@ class MonitoringService:
         if verified_ids:
             db.session.commit()
             for incident_id in verified_ids:
-                socketio.emit(
-                    "friday:event",
-                    {
-                        "type": "RECOVERY_UPDATED",
-                        "incident_id": incident_id,
-                        "status": "RECOVERY_VERIFIED",
-                    },
+                incident = db.session.get(Incident, incident_id)
+                emit_network_event(
+                    "recovery.completed",
+                    "INCIDENT",
+                    incident_id,
+                    {"status": incident.status if incident else "UNKNOWN"},
                 )
         else:
             db.session.commit()

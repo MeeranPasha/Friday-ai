@@ -34,6 +34,7 @@ class NetworkEngine:
         for link in links:
             if (
                 link.status not in failed_states
+                and link.administrative_state == "UP"
                 and graph.has_node(link.source_id)
                 and graph.has_node(link.target_id)
             ):

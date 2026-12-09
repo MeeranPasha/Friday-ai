@@ -179,15 +179,54 @@ export default function DashboardShell({ role }) {
   }
 
   async function incidentAction(incidentId, action) {
+    let options = {
+      headers: { "X-CSRF-Token": csrfToken },
+    };
+    if (action === "close") {
+      const incident = incidents.find((item) => item.id === incidentId);
+      const confirmed = window.confirm(
+        `Resolve incident ${incidentId}?\nSeverity: ${incident?.severity || "Unknown"}\nAffected component: ${incident?.affected_component_id || "Unknown"}\nCurrent status: ${incident?.status || "Unknown"}\n\nThis records a resolution only; it does not restore the failed component.`,
+      );
+      if (!confirmed) return;
+      const note = window.prompt("Enter a resolution note (required):");
+      if (!note?.trim()) return;
+      options = {
+        ...options,
+        headers: { ...options.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ note: note.trim() }),
+      };
+    }
     setBusy(true);
     setPageError("");
     setNotice("");
     try {
       const result = await requestJson(`/api/incidents/${incidentId}/${action}`, {
         method: "POST",
-        headers: { "X-CSRF-Token": csrfToken },
+        ...options,
       });
       setNotice(`Incident ${incidentId}: ${result.incident.status}.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateAutoResolve(enabled) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      await requestJson("/api/settings/auto-resolve", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ enabled }),
+      });
+      setNotice(`Automatic incident resolution ${enabled ? "enabled" : "disabled"}.`);
       await refreshData();
     } catch (error) {
       setPageError(error.message);
@@ -225,13 +264,18 @@ export default function DashboardShell({ role }) {
   ) : activeSection === "alerts" ? (
     <AlertsView alerts={alerts} busy={busy} onAction={alertAction} />
   ) : activeSection === "incidents" ? (
-    <IncidentsView incidents={incidents} isAdmin={isAdmin} busy={busy} onAction={incidentAction} />
+    <IncidentsView incidents={incidents} busy={busy} onAction={incidentAction} />
   ) : activeSection === "recovery" ? (
     <RecoveryView incidents={incidents} metrics={recoveryMetrics} />
   ) : activeSection === "reports" ? (
     <ReportsView />
   ) : activeSection === "settings" && isAdmin ? (
-    <SettingsView system={dashboard?.system} monitoring={monitoring} />
+    <SettingsView
+      system={dashboard?.system}
+      monitoring={monitoring}
+      busy={busy}
+      onAutoResolveChange={updateAutoResolve}
+    />
   ) : null;
 
   return (
@@ -355,6 +399,7 @@ function SystemStatus({ system, monitoring, isAdmin }) {
   return (
     <div className="system-status-strip" aria-label="System status">
       <span><i className="status-dot" /> Mode: {system?.mode || "UNAVAILABLE"}</span>
+      <span>Network health: {system?.network_health || "UNKNOWN"}</span>
       <span>Network engine: {system?.network_engine || system?.network_health || "UNAVAILABLE"}</span>
       <span>Monitoring: {system?.monitoring || "UNAVAILABLE"}</span>
       {isAdmin && <span>Recovery: {system?.recovery || "UNAVAILABLE"}</span>}
@@ -424,7 +469,7 @@ function AlertsView({ alerts, busy, onAction }) {
   );
 }
 
-function IncidentsView({ incidents, isAdmin, busy, onAction }) {
+function IncidentsView({ incidents, busy, onAction }) {
   return (
     <RecordPanel
       title="Incident investigation"
@@ -434,14 +479,14 @@ function IncidentsView({ incidents, isAdmin, busy, onAction }) {
         title: `${incident.category} · ${incident.affected_component_id}`,
         detail: `${incident.severity} · ${incident.status} · ${incident.created_at}`,
         description: incident.active_route
-          ? `Active route: ${incident.active_route.join(" → ")}`
-          : "No active alternate route was recorded.",
+          ? `Active route: ${incident.active_route.join(" → ")}${incident.resolution ? ` · Resolution (${incident.resolution.method}): ${incident.resolution.note}` : ""}`
+          : `No active alternate route was recorded.${incident.resolution ? ` · Resolution (${incident.resolution.method}): ${incident.resolution.note}` : ""}`,
         actions: [
           ...(["RECOVERING", "RECOVERY_FAILED"].includes(incident.status)
             ? [{ label: "Verify recovery", action: "verify" }]
             : []),
-          ...(isAdmin && ["RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED"].includes(incident.status)
-            ? [{ label: "Close incident", action: "close" }]
+          ...(["ALERT_GENERATED", "RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED", "ADMINISTRATOR_INVESTIGATION"].includes(incident.status)
+            ? [{ label: "Resolve incident", action: "close" }]
             : []),
         ],
       }))}
@@ -542,7 +587,7 @@ function ReportsView() {
   );
 }
 
-function SettingsView({ system, monitoring }) {
+function SettingsView({ system, monitoring, busy, onAutoResolveChange }) {
   return (
     <section className="command-panel settings-panel">
       <header><div><p>Application configuration</p><h2>Runtime status</h2></div></header>
@@ -552,6 +597,20 @@ function SettingsView({ system, monitoring }) {
         <div><dt>Monitoring interval</dt><dd>{monitoring?.interval_seconds ?? "Unavailable"} seconds</dd></div>
         <div><dt>Failure threshold</dt><dd>{monitoring?.failure_threshold ?? "Unavailable"} checks</dd></div>
       </dl>
+      <div className="settings-toggle">
+        <div>
+          <strong>Auto Resolve Incidents</strong>
+          <p>Resolve incidents only after monitoring verifies the active route across consecutive checks.</p>
+        </div>
+        <button
+          type="button"
+          aria-pressed={Boolean(system?.auto_resolve_incidents)}
+          disabled={busy}
+          onClick={() => onAutoResolveChange(!system?.auto_resolve_incidents)}
+        >
+          {system?.auto_resolve_incidents ? "ON" : "OFF"}
+        </button>
+      </div>
       <p>Physical network control is not configured. Changes in this workspace affect simulation state only.</p>
     </section>
   );

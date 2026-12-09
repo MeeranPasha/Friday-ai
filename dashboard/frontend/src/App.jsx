@@ -51,6 +51,9 @@ export default function App() {
     socket.on("friday:event", () => {
       setRealtimeEventCount((count) => count + 1);
     });
+    socket.on("connect", () => {
+      setRealtimeEventCount((count) => count + 1);
+    });
 
     return () => {
       socket.disconnect();

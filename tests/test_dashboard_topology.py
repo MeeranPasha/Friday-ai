@@ -1,7 +1,8 @@
 from sqlalchemy import select
 
+from src.app import create_app
 from src.app.extensions import db
-from src.app.models import Alert, Incident, NetworkLink
+from src.app.models import Alert, Incident, NetworkDevice, NetworkLink, SystemSetting
 
 
 def test_admin_can_reset_topology(client):
@@ -30,6 +31,142 @@ def test_network_engine_is_initialized_from_seeded_topology(app):
     assert engine.graph().number_of_nodes() == 6
     assert engine.graph().number_of_edges() == 6
     assert app.extensions["friday_active_route"] == ["h1", "s1", "s2", "s4", "h2"]
+
+
+def test_network_health_reflects_recovery_and_requires_live_monitoring(app, client, monkeypatch):
+    headers = login_as(client, "admin")
+    initial = client.get("/api/network/health")
+    assert initial.status_code == 200
+    assert initial.json["network_health"]["status"] == "UNKNOWN"
+    assert initial.json["network_health"]["connectivity_verified"] is True
+
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link_id = link.id
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": link_id},
+    )
+    incident_id = failed.json["incident"]["id"]
+    recovering = client.get("/api/network/health").json["network_health"]
+    assert recovering["status"] == "RECOVERING"
+    assert recovering["connectivity_verified"] is True
+    assert recovering["failed_links"] == 1
+
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers=headers,
+    )
+    assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED"
+    degraded = client.get("/api/network/health").json["network_health"]
+    assert degraded["status"] == "DEGRADED"
+    assert degraded["connectivity_verified"] is True
+    assert degraded["failed_links"] == 1
+
+    restored = client.post(
+        f"/api/topology/links/{link_id}/restore",
+        headers=headers,
+    )
+    assert restored.status_code == 200
+    service = app.extensions["friday_monitoring"]
+    service.check_once()
+    monkeypatch.setattr(service, "is_running", lambda: True)
+    healthy = client.get("/api/network/health").json["network_health"]
+    assert healthy["status"] == "HEALTHY"
+    assert healthy["failed_links"] == 0
+    assert healthy["last_monitoring_timestamp"]
+
+
+def test_network_health_reports_offline_when_topology_is_partitioned(client):
+    headers = login_as(client, "admin")
+    with client.application.app_context():
+        links = db.session.scalars(
+            select(NetworkLink).where(
+                NetworkLink.source_id.in_(("h1", "s1")),
+                NetworkLink.target_id.in_(("s1", "s2", "s3")),
+            )
+        ).all()
+        for link in links:
+            if {link.source_id, link.target_id} in ({"h1", "s1"}, {"s1", "s2"}, {"s1", "s3"}):
+                link.status = "FAILURE_CONFIRMED"
+        db.session.commit()
+
+    health = client.get("/api/network/health").json["network_health"]
+    assert health["status"] == "OFFLINE"
+    assert health["connectivity_verified"] is False
+
+
+def test_network_health_reselects_operational_path_when_active_route_is_stale(app, client):
+    login_as(client, "admin")
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link.status = "FAILURE_CONFIRMED"
+        db.session.commit()
+
+    health = client.get("/api/network/health").json["network_health"]
+    assert health["connectivity_verified"] is True
+    assert health["active_route"] == ["h1", "s1", "s3", "s4", "h2"]
+    assert health["status"] == "DEGRADED"
+
+
+def test_network_engine_excludes_administratively_down_links(app):
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link.administrative_state = "DOWN"
+        db.session.commit()
+        engine = app.extensions["friday_network_engine"]
+        engine.refresh()
+        assert not engine.graph().has_edge("s1", "s2")
+
+
+def test_application_restart_preserves_topology_records(tmp_path):
+    database_path = str(tmp_path / "restart.db").replace("\\", "/")
+    database_url = f"sqlite:///{database_path}"
+    config = {
+        "TESTING": True,
+        "SECRET_KEY": "test-only-secret-key-not-for-production",
+        "SQLALCHEMY_DATABASE_URI": database_url,
+        "SESSION_COOKIE_SECURE": False,
+    }
+    first_app = create_app(config)
+    with first_app.app_context():
+        db.session.add(
+            NetworkDevice(
+                device_id="h1",
+                name="User host",
+                device_type="HOST",
+                status="HEALTHY",
+            )
+        )
+        db.session.commit()
+        db.session.remove()
+    first_app.extensions["friday_monitoring"].stop()
+
+    second_app = create_app(config)
+    with second_app.app_context():
+        retained = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        )
+        assert retained is not None
+        assert retained.name == "User host"
+    second_app.extensions["friday_monitoring"].stop()
 
 
 def test_topology_mutations_refresh_the_shared_engine(app, client):
@@ -274,6 +411,37 @@ def test_monitoring_automatically_verifies_failover_and_resolves_failure_alert(a
         ).all()
         assert any(alert.category == "LINK_FAILURE" and alert.status == "RESOLVED" for alert in alerts)
         assert any(alert.category == "NETWORK_RECOVERED" and alert.status == "OPEN" for alert in alerts)
+
+
+def test_auto_resolved_failure_does_not_create_duplicate_incidents(app):
+    with app.app_context():
+        service = app.extensions["friday_monitoring"]
+        service.failure_threshold = 1
+        app.config["RECOVERY_SUCCESS_THRESHOLD"] = 2
+        db.session.add(SystemSetting(key="auto_resolve_incidents", value="true"))
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link.status = "FAILURE_CONFIRMED"
+        db.session.commit()
+
+        service.check_once()
+        service.check_once()
+        incident = db.session.scalar(
+            select(Incident).where(Incident.affected_component_id == "s1-s2")
+        )
+        assert incident.status == "INCIDENT_CLOSED"
+        assert incident.resolution.method == "AUTO"
+
+        service.check_once()
+        service.check_once()
+        incidents = db.session.scalars(
+            select(Incident).where(Incident.affected_component_id == "s1-s2")
+        ).all()
+        assert len(incidents) == 1
 
 
 def test_analyst_cannot_restore_topology_link(client):

@@ -4,11 +4,11 @@ from datetime import datetime, timedelta, timezone
 from io import StringIO
 import csv
 
-from flask import Blueprint, current_app, jsonify, Response
+from flask import Blueprint, current_app, jsonify, request, Response
 from flask_login import current_user, login_required
 from sqlalchemy import delete, func, or_, select
 
-from .extensions import db, socketio
+from .extensions import db
 from .models import (
     Alert,
     AuditLog,
@@ -18,11 +18,20 @@ from .models import (
     NetworkLink,
     RecoveryVerification,
     Role,
+    SystemSetting,
     TopologySnapshot,
     User,
     utcnow,
 )
 from .auth import require_csrf
+from .network.state import (
+    AUTO_RESOLVE_SETTING,
+    auto_resolve_enabled,
+    calculate_network_health,
+    emit_network_event,
+    record_auto_resolution,
+    resolve_incident,
+)
 
 
 api_bp = Blueprint("api", __name__)
@@ -50,19 +59,22 @@ def _network_engine():
         raise RuntimeError("The NetworkX engine was not initialized during application startup.")
     if current_app.extensions.get("friday_active_route") is None:
         engine.refresh()
-        nodes = list(engine.graph().nodes)
-        if len(nodes) >= 2:
-            route = engine.shortest_path(nodes[0], nodes[-1])
+        source, destination = _topology_endpoints(engine)
+        if source is not None:
+            route = engine.shortest_path(source, destination)
             if route["available"]:
                 current_app.extensions["friday_active_route"] = route["path"]
     return engine
 
 
 def _topology_endpoints(engine):
-    nodes = list(engine.graph().nodes)
+    graph = engine.graph()
+    nodes = sorted(graph.nodes)
     if len(nodes) < 2:
         return None, None
-    return nodes[0], nodes[-1]
+    endpoints = sorted(node for node in nodes if graph.degree(node) == 1)
+    candidates = endpoints if len(endpoints) >= 2 else nodes
+    return candidates[0], candidates[-1]
 
 
 def _topology_route(engine, ranked=False):
@@ -70,6 +82,86 @@ def _topology_route(engine, ranked=False):
     if source is None:
         return [] if ranked else {"path": [], "available": False}
     return engine.ranked_paths(source, destination) if ranked else engine.shortest_path(source, destination)
+
+
+@api_bp.after_request
+def publish_state_change(response):
+    if response.status_code < 200 or response.status_code >= 300:
+        return response
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return response
+
+    path = request.path
+    event_details = {"method": request.method}
+    if path.endswith("/restore") and "/api/topology/links/" in path:
+        event_type = "network.link.restored"
+        entity_type = "NETWORK_LINK"
+        entity_id = path.split("/")[-2]
+        data = response.get_json(silent=True) or {}
+        event_details.update({
+            "status": (data.get("link") or {}).get("status"),
+            "restored_incident_ids": [
+                incident.get("id")
+                for incident in data.get("restored_incidents", [])
+            ],
+        })
+    elif path.startswith("/api/topology/"):
+        event_type = "network.topology.updated"
+        entity_type = "NETWORK"
+        entity_id = None
+    elif path == "/api/simulation/failure":
+        payload = request.get_json(silent=True) or {}
+        component_type = str(payload.get("component_type", "")).upper()
+        event_type = "network.link.failed" if component_type == "LINK" else "network.device.status.updated"
+        entity_type = component_type or "NETWORK"
+        entity_id = payload.get("link_id") or payload.get("component_id")
+        data = response.get_json(silent=True) or {}
+        incident = data.get("incident") or {}
+        event_details.update({
+            "incident_id": incident.get("id"),
+            "status": incident.get("status"),
+        })
+    elif path.startswith("/api/incidents/"):
+        event_type = "incident.updated"
+        entity_type = "INCIDENT"
+        entity_id = path.split("/")[3] if len(path.split("/")) > 3 else None
+        data = response.get_json(silent=True) or {}
+        incident = data.get("incident")
+        if incident:
+            event_type = (
+                "incident.resolved"
+                if incident.get("status") == "INCIDENT_CLOSED"
+                else "recovery.completed"
+                if incident.get("status") == "RECOVERY_VERIFIED"
+                else "recovery.failed"
+                if incident.get("status") == "RECOVERY_FAILED"
+                else "incident.updated"
+            )
+            event_details["status"] = incident.get("status")
+    elif path.startswith("/api/alerts/"):
+        event_type = "security.alert.updated"
+        entity_type = "ALERT"
+        entity_id = path.split("/")[3] if len(path.split("/")) > 3 else None
+        data = response.get_json(silent=True) or {}
+        event_details["status"] = (data.get("alert") or {}).get("status")
+    elif path in ("/api/monitoring/start", "/api/monitoring/stop"):
+        event_type = "network.health.updated"
+        entity_type = "NETWORK"
+        entity_id = None
+        data = response.get_json(silent=True) or {}
+        event_details["monitoring_running"] = (
+            data.get("monitoring") or {}
+        ).get("running")
+    else:
+        return response
+
+    emit_network_event(
+        event_type,
+        entity_type,
+        entity_id,
+        details=event_details,
+    )
+    return response
 
 
 def _route_contains_link(route, source, target):
@@ -151,6 +243,53 @@ def roles_required(*allowed_roles):
 @api_bp.get("/health")
 def health():
     return jsonify({"status": "ok", "database": "connected"})
+
+
+@api_bp.get("/network/health")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def network_health():
+    return jsonify({"network_health": calculate_network_health()}), 200
+
+
+@api_bp.get("/settings/auto-resolve")
+@roles_required("ADMINISTRATOR")
+def get_auto_resolve_setting():
+    return jsonify({"enabled": auto_resolve_enabled()}), 200
+
+
+@api_bp.put("/settings/auto-resolve")
+@roles_required("ADMINISTRATOR")
+def update_auto_resolve_setting():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+        return jsonify({"error": "enabled must be a boolean"}), 400
+    setting = db.session.get(SystemSetting, AUTO_RESOLVE_SETTING)
+    if setting is None:
+        setting = SystemSetting(
+            key=AUTO_RESOLVE_SETTING,
+            value=str(payload["enabled"]).lower(),
+        )
+        db.session.add(setting)
+    else:
+        setting.value = str(payload["enabled"]).lower()
+        setting.updated_at = utcnow()
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="UPDATE_AUTO_RESOLVE_SETTING",
+            target_type="SYSTEM_SETTING",
+            target_id=AUTO_RESOLVE_SETTING,
+            details=f"Automatic incident resolution set to {payload['enabled']}",
+        )
+    )
+    db.session.commit()
+    emit_network_event(
+        "system.setting.updated",
+        "SYSTEM_SETTING",
+        AUTO_RESOLVE_SETTING,
+        {"auto_resolve_incidents": payload["enabled"]},
+    )
+    return jsonify({"enabled": payload["enabled"]}), 200
 
 
 @api_bp.get("/network-mode")
@@ -435,15 +574,6 @@ def simulate_failure():
         )
     )
     db.session.commit()
-    socketio.emit(
-        "friday:event",
-        {
-            "type": "FAILURE_DETECTED",
-            "incident_id": incident.id,
-            "component": component_id,
-            "status": incident.status,
-        },
-    )
     return jsonify({"incident": incident.to_dict(), "duplicate_suppressed": False}), 201
 
 
@@ -466,21 +596,37 @@ def get_incident(incident_id):
 
 
 @api_bp.post("/incidents/<int:incident_id>/close")
-@roles_required("ADMINISTRATOR")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def close_incident(incident_id):
     incident = db.session.get(Incident, incident_id)
     if incident is None:
         return jsonify({"error": "Incident not found"}), 404
-    if incident.status not in ("RECOVERING", "RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED"):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object with a resolution note is required"}), 400
+    note = payload.get("note")
+    if not isinstance(note, str) or not note.strip() or len(note.strip()) > 1000:
+        return jsonify({"error": "Resolution note must contain 1 to 1000 characters"}), 400
+    if incident.status not in (
+        "ALERT_GENERATED",
+        "RECOVERY_FAILED",
+        "FAILURE_CONFIRMED",
+        "UNRESOLVED",
+        "RECOVERY_VERIFIED",
+        "ADMINISTRATOR_INVESTIGATION",
+    ):
         return jsonify({"error": "Incident cannot be closed from its current state"}), 409
-    incident.status = "INCIDENT_CLOSED"
-    incident.incident_closed_at = utcnow()
-    for alert in db.session.scalars(select(Alert).where(Alert.incident_id == incident.id)).all():
-        if alert.status != "RESOLVED":
-            alert.status = "RESOLVED"
-            alert.resolved_at = utcnow()
+    resolve_incident(incident, "MANUAL", note.strip(), current_user.id)
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="INCIDENT_MANUALLY_RESOLVED",
+            target_type="INCIDENT",
+            target_id=str(incident.id),
+            details=note.strip()[:500],
+        )
+    )
     db.session.commit()
-    socketio.emit("friday:event", {"kind": "incident_closed", "incident_id": incident.id})
     return jsonify({"incident": incident.to_dict()})
 
 
@@ -574,6 +720,7 @@ def verify_recovery(incident_id):
                 status="OPEN",
             )
         )
+        record_auto_resolution(incident)
     else:
         incident.status = "RECOVERY_FAILED"
         db.session.add(
@@ -590,14 +737,6 @@ def verify_recovery(incident_id):
         )
 
     db.session.commit()
-    socketio.emit(
-        "friday:event",
-        {
-            "type": "RECOVERY_UPDATED",
-            "incident_id": incident.id,
-            "status": incident.status,
-        },
-    )
     return jsonify(
         {
             "incident": incident.to_dict(),
@@ -1168,6 +1307,9 @@ def restore_topology_link(link_id):
         return jsonify({"error": "Only a failed link can be restored"}), 409
 
     link.status = "HEALTHY"
+    db.session.flush()
+    engine = _network_engine()
+    engine.refresh()
     db.session.add(
         AuditLog(
             actor_id=current_user.id,
@@ -1197,19 +1339,67 @@ def restore_topology_link(link_id):
         )
     ).all()
     for incident in restored_incidents:
+        route = incident.active_route or incident.backup_route or incident.original_route
+        graph = engine.graph()
+        successful = bool(
+            route
+            and len(route) >= 2
+            and all(graph.has_node(node) for node in route)
+            and all(
+                graph.has_edge(route[index], route[index + 1])
+                for index in range(len(route) - 1)
+            )
+        )
+        incident.recovery_verification_started_ns = (
+            incident.recovery_verification_started_ns or time.perf_counter_ns()
+        )
+        check_number = (
+            db.session.scalar(
+                select(RecoveryVerification.check_number)
+                .where(RecoveryVerification.incident_id == incident.id)
+                .order_by(RecoveryVerification.check_number.desc())
+                .limit(1)
+            )
+            or 0
+        ) + 1
+        db.session.add(
+            RecoveryVerification(
+                incident_id=incident.id,
+                check_number=check_number,
+                successful=successful,
+                details=(
+                    "The restored component and active route are operational."
+                    if successful
+                    else "The restored component is up, but the active route is not operational."
+                ),
+            )
+        )
+        if not successful:
+            incident.status = "RECOVERY_FAILED"
+            db.session.add(
+                Alert(
+                    incident_id=incident.id,
+                    category="RECOVERY_FAILED",
+                    severity="CRITICAL",
+                    title="Network recovery verification failed",
+                    description="The link was restored, but the active end-to-end route failed verification.",
+                    affected_component=incident.affected_component_id,
+                    recommended_action="Investigate the route and run recovery verification again.",
+                    status="OPEN",
+                )
+            )
+            continue
+
         verified_ns = time.perf_counter_ns()
         incident.status = "RECOVERY_VERIFIED"
         incident.recovery_verified_ns = verified_ns
-        incident.recovery_verification_started_ns = (
-            incident.recovery_verification_started_ns or verified_ns
-        )
         incident.recovery_verification_ms = (
             verified_ns - incident.recovery_verification_started_ns
         ) / 1_000_000
         incident.total_recovery_ms = (
             verified_ns - incident.failure_first_observed_ns
         ) / 1_000_000
-        incident.active_route = incident.backup_route or incident.original_route
+        incident.active_route = route
         for alert in db.session.scalars(
             select(Alert).where(
                 Alert.incident_id == incident.id,
@@ -1230,17 +1420,10 @@ def restore_topology_link(link_id):
                 status="OPEN",
             )
         )
+        record_auto_resolution(incident)
 
     db.session.commit()
-    _network_engine().refresh()
-    socketio.emit(
-        "friday:event",
-        {
-            "kind": "link_restored",
-            "link_id": link.id,
-            "restored_incident_ids": [incident.id for incident in restored_incidents],
-        },
-    )
+    engine.refresh()
     return jsonify({
         "link": link.to_dict(),
         "restored_incidents": [incident.to_dict() for incident in restored_incidents],
@@ -1439,6 +1622,8 @@ def admin_dashboard():
     engine.refresh()
     monitoring = current_app.extensions["friday_monitoring"].status()
     metrics = _dashboard_metrics()
+    health = calculate_network_health()
+    metrics["network_health"] = health["status"]
     source, destination = _topology_endpoints(engine)
     primary = engine.shortest_path(source, destination) if source else {"path": [], "available": False}
     routes = engine.all_paths(source, destination) if source else {"paths": [], "available": False}
@@ -1450,6 +1635,8 @@ def admin_dashboard():
             "system": {
                 "mode": current_app.extensions["friday_network_mode"],
                 "network_engine": "INITIALIZED",
+                "network_health": health["status"],
+                "network_health_details": health,
                 "monitoring": (
                     "RUNNING"
                     if monitoring["running"]
@@ -1458,6 +1645,7 @@ def admin_dashboard():
                     else "READY"
                 ),
                 "recovery": "AVAILABLE",
+                "auto_resolve_incidents": auto_resolve_enabled(),
             },
             "metrics": metrics,
             "topology": {
@@ -1611,6 +1799,8 @@ def analyst_status():
 def analyst_dashboard():
     monitoring = current_app.extensions["friday_monitoring"].status()
     metrics = _dashboard_metrics()
+    health = calculate_network_health()
+    metrics["network_health"] = health["status"]
     alerts = db.session.scalars(
         select(Alert).order_by(Alert.created_at.desc()).limit(100)
     ).all()
@@ -1621,13 +1811,8 @@ def analyst_dashboard():
         {
             "system": {
                 "mode": current_app.extensions["friday_network_mode"],
-                "network_health": (
-                    "DEGRADED"
-                    if metrics["offline_devices"] or metrics["failed_links"]
-                    else "HEALTHY"
-                    if metrics["total_devices"]
-                    else "EMPTY"
-                ),
+                "network_health": health["status"],
+                "network_health_details": health,
                 "monitoring": (
                     "RUNNING"
                     if monitoring["running"]

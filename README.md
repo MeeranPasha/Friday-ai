@@ -17,11 +17,15 @@ Implemented:
 - Database-backed topology and NetworkX route calculation
 - Device/link management, link restoration, and loadable topology snapshots
 - Startup-initialized NetworkX engine and persisted dashboard metrics
+- A shared backend network-health calculation exposed at `GET /api/network/health`
+- Live dashboard reconciliation after Socket.IO reconnects and state changes
 - Bounded monitoring thread and persisted observations
 - Confirmed-failure incidents with duplicate suppression
 - Simulated backup-route activation
 - Consecutive recovery verification
 - Persisted alerts and incident audit events
+- Audited manual incident resolution with a required note
+- Administrator-configurable automatic incident resolution after verified recovery
 - Socket.IO real-time event delivery
 - Recovery metrics and CSV export
 - Security response headers
@@ -37,7 +41,15 @@ Not implemented:
 NetworkX graph changes represent simulation state only. They do not configure
 physical network devices.
 
-## Pristine demonstration topology
+Command Centre health comes from one backend calculation. A verified failover
+with the failed component still down is `DEGRADED`; health becomes `HEALTHY`
+only when all components are operational, connectivity is verified, and
+monitoring data is current. Missing or stopped monitoring is reported as
+`UNKNOWN`. Automatic incident resolution is disabled by default and can be
+enabled by an administrator under Settings. Manual resolution requires a note
+and does not restore a failed device or link.
+
+## Test-fixture topology (not created in the application)
 
 - Hosts: `h1`, `h2`
 - Switches: `s1`, `s2`, `s3`, `s4`
