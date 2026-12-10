@@ -439,7 +439,7 @@ const MetricsRow = memo(function MetricsRow({ metrics, loading }) {
         lines={<><span>Failed links <b className="dn">{metrics?.failed_links ?? "—"}</b></span><span>Persisted topology</span></>} />
       <MetricCard delay={160} tone="red" label="ACTIVE INCIDENTS"
         value={loading ? "…" : metrics?.active_incidents ?? "—"}
-        lines={<><span>Open alerts <b className="am">{metrics?.open_alerts ?? "—"}</b></span><span>Recorded backend events</span></>} />
+        lines={<><span>Open alerts <b className="am">{metrics?.open_alerts ?? "—"}</b></span><span>Detected anomalies <b className="dn">{metrics?.detected_anomalies ?? 0}</b></span></>} />
       <MetricCard delay={240} tone="cyan" label="MEAN TIME TO DETECT"
         value={loading ? "…" : formatMetric(metrics?.mttd_ms)}
         lines={<span>From recorded incident timestamps</span>} />
@@ -1155,6 +1155,80 @@ function Modal({ title, onClose, children }) {
   );
 }
 
+function FlatNetworkMap({ topology, selectedId, onSelect }) {
+  const devices = topology?.devices || [];
+  const links = topology?.links || [];
+  const positions = devices.map((device, index) => {
+    const column = index % 4;
+    const row = Math.floor(index / 4);
+    return {
+      id: device.device_id,
+      x: 110 + column * 230,
+      y: 100 + row * 150,
+      device,
+    };
+  });
+  const positionById = Object.fromEntries(positions.map((item) => [item.id, item]));
+  return (
+    <section id="sec-map" className="panel map-panel a-map">
+      <header className="pt">
+        <h2>NETWORK TOPOLOGY MAP</h2>
+        <div className="pt-r"><span className="sim-tag">PERSISTED BACKEND STATE</span></div>
+      </header>
+      {devices.length === 0 ? (
+        <div className="empty">No persisted devices are available. Add devices in Network Topology.</div>
+      ) : (
+        <div className="flat-network-map" role="img" aria-label={`Topology map with ${devices.length} devices and ${links.length} links`}>
+          <svg viewBox="0 0 850 520" preserveAspectRatio="xMidYMid meet">
+            {links.map((link) => {
+              const source = positionById[link.source];
+              const target = positionById[link.target];
+              if (!source || !target) return null;
+              const failed = link.status === "FAILED" || link.status === "FAILURE_CONFIRMED" || link.status === "OFFLINE";
+              return (
+                <line
+                  key={link.id}
+                  x1={source.x}
+                  y1={source.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={failed ? "#ff3b4e" : "#22e6ff"}
+                  strokeWidth={failed ? 3 : 2}
+                  strokeDasharray={failed ? "8 6" : undefined}
+                  opacity="0.9"
+                />
+              );
+            })}
+            {positions.map((item) => {
+              const failed = ["OFFLINE", "FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_FAILED"].includes(item.device.status);
+              const selected = selectedId === item.id;
+              return (
+                <g
+                  key={item.id}
+                  role="button"
+                  tabIndex="0"
+                  aria-label={`${item.device.name}, ${item.device.status}`}
+                  onClick={() => onSelect(item.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") onSelect(item.id);
+                  }}
+                  transform={`translate(${item.x} ${item.y})`}
+                  style={{ cursor: "pointer" }}
+                >
+                  {selected && <circle r="45" fill="none" stroke="#ffffff" strokeWidth="2" strokeDasharray="6 5" />}
+                  <circle r="30" fill="#071827" stroke={failed ? "#ff3b4e" : "#22f09a"} strokeWidth="3" />
+                  <text y="-40" textAnchor="middle" fill="#dffaff" fontSize="12">{item.device.name}</text>
+                  <text y="4" textAnchor="middle" fill={failed ? "#ff8f9b" : "#7dffbf"} fontSize="10">{item.device.status}</text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /* ============================ APP ============================ */
 export default function App({
   user,
@@ -1163,6 +1237,11 @@ export default function App({
   topology,
   monitoring,
   alerts: backendAlerts = [],
+  trafficObservations = [],
+  mlStatus = null,
+  mlEvaluations = [],
+  mlPredictions = [],
+  networkMetrics = null,
   busy,
   loading,
   activeSection = "overview",
@@ -1268,11 +1347,25 @@ export default function App({
               </div>
 
               <div className="grid">
-                <NetworkMap topology={topology} selectedId={selectedId} onSelect={setSelectedId} reduced={reduced} />
+                <FlatNetworkMap topology={topology} selectedId={selectedId} onSelect={setSelectedId} />
                 <div className="stack">
                   <TopSources alerts={backendAlerts} />
-                  <Panel id="sec-data" title="TELEMETRY CONNECTION" tag="NOT CONFIGURED" delay={260}>
-                    <div className="empty">No live traffic capture or threat-intelligence provider is connected.</div>
+                  <Panel id="sec-data" title="AI ANOMALY STATUS" tag={mlStatus?.status || "MODEL NOT TRAINED"} delay={260}>
+                    <div className="hl-tiles">
+                      <div className="tile"><b>{trafficObservations.length}</b><span>RECENT OBSERVATIONS</span></div>
+                      <div className="tile"><b>{dashboard?.metrics?.detected_anomalies ?? 0}</b><span>DETECTED ANOMALIES</span></div>
+                      <div className="tile"><b>{mlPredictions.filter((item) => item.classification === "ANOMALOUS").length}</b><span>RECENT ANOMALIES</span></div>
+                    </div>
+                    {mlStatus?.last_evaluation ? (
+                      <div className="note">
+                        F1 {mlStatus.last_evaluation.f1_score ?? "—"} · Recall {mlStatus.last_evaluation.recall ?? "—"} · FPR {mlStatus.last_evaluation.false_positive_rate ?? "—"}
+                      </div>
+                    ) : (
+                      <div className="empty">EVALUATION NOT AVAILABLE</div>
+                    )}
+                    {networkMetrics?.packet_loss_pct != null && (
+                      <div className="note">Packet loss: {networkMetrics.packet_loss_pct}%</div>
+                    )}
                   </Panel>
                 </div>
                 <HealthPanel topology={topology} selectedId={selectedId} onSelect={setSelectedId} />

@@ -30,10 +30,17 @@ Implemented:
 - Recovery metrics and CSV export
 - Security response headers
 - Disabled real-network adapter boundary
+- Persisted traffic and application-generated simulation observations
+- Reusable preprocessing and feature schema for network-flow records
+- CIC-IDS2017/UNSW-style CSV aliases and chunked dataset loading
+- Isolation Forest training, persisted model artifacts, predictions, and evaluations
+- Persisted ML decisions and deduplicated anomaly alerts
+- ML and network-performance dashboard sections
 
 Not implemented:
 
 - Physical SNMP, NETCONF, RESTCONF, or SSH operations
+- Authorized live packet capture or flow-export integration
 - Email-based password reset delivery
 - Browser notification permission integration
 - A production reverse-proxy deployment configuration
@@ -91,6 +98,53 @@ they do not control physical network devices.
 
 Set `FRIDAY_COOKIE_SECURE=true` only when serving the application through HTTPS.
 
+## Create or reset a demonstration account
+
+Use the existing CLI; do not edit the SQLite database manually:
+
+```powershell
+python -m flask --app app init-roles
+python -m flask --app app create-admin
+```
+
+The CLI prompts for a username, email and password. This is the account used to
+demonstrate administrator topology, monitoring, ML training and settings.
+
+## Traffic and ML workflow
+
+The system persists network observations through `POST /api/traffic/observations`.
+Supported source types are `SIMULATED`, `CSV_DATASET`, `LIVE_CAPTURE`, and
+`APPLICATION_LOG`. The current application does not start live packet capture;
+`LIVE_CAPTURE` is a documented future source, and simulation observations are
+always labelled `SIMULATED`.
+
+An administrator can train an Isolation Forest model from at least 20 persisted
+traffic observations:
+
+```powershell
+# Log in to obtain a CSRF token, then use the authenticated API or dashboard.
+POST /api/ml/train
+```
+
+Training can also accept a local CIC-IDS2017-style or UNSW-NB15-style CSV:
+
+```powershell
+POST /api/ml/train
+Content-Type: multipart/form-data
+
+dataset=@C:\path\to\dataset.csv
+```
+
+The loader validates the CSV, processes it in chunks, maps common CIC/UNSW
+column names and labels, rejects incompatible numeric values, and preserves
+missing values for scikit-learn median imputation. Models are stored in the
+protected Flask instance directory. Dataset files are not downloaded by the
+application. The user must obtain them separately and verify their license.
+
+The Isolation Forest decision direction is documented in prediction evidence:
+higher decision-function scores are more normal, while `predict=-1` is mapped
+to `ANOMALOUS`. The score is not a calibrated probability.
+
 ## Test
 
 ```powershell
@@ -99,6 +153,14 @@ Set-Location "C:\Users\Meeran pasha\Desktop\FRIDAY-AI"
 
 cd "C:\Users\Meeran pasha\Desktop\FRIDAY-AI\dashboard\frontend"
 npm run build
+```
+
+Frontend tests:
+
+```powershell
+cd "C:\Users\Meeran pasha\Desktop\FRIDAY-AI\dashboard\frontend"
+npm test
+npm audit
 ```
 
 ## API overview
@@ -125,6 +187,8 @@ npm run build
 - `GET /api/analytics/trends`
 - `GET /api/reports/incidents.csv`
 - `GET/POST /api/monitoring/status|start|stop|check`
+- `GET /api/ml/datasets/cic-ids2017`
+- `POST /api/ml/train/cic-ids2017`
 
 ## Roles
 

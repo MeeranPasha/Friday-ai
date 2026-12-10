@@ -7,3 +7,6 @@ __pycache__/
 .env
 dashboard/frontend/node_modules/
 dashboard/frontend/dist/
+MachineLearningCSV/
+MachineLearningCSV.zip
+*.joblib

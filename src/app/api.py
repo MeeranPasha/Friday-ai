@@ -1,5 +1,6 @@
 from functools import wraps
 import time
+import os
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import csv
@@ -12,7 +13,10 @@ from .extensions import db
 from .models import (
     Alert,
     AuditLog,
+    AnomalyPrediction,
+    DecisionRecord,
     Incident,
+    MLEvaluation,
     MonitoringObservation,
     NetworkDevice,
     NetworkLink,
@@ -20,6 +24,7 @@ from .models import (
     Role,
     SystemSetting,
     TopologySnapshot,
+    TrafficObservation,
     User,
     utcnow,
 )
@@ -176,39 +181,61 @@ def _route_contains_link(route, source, target):
 
 def _dashboard_metrics():
     devices = db.session.scalars(select(NetworkDevice.status)).all()
-    links = db.session.scalars(select(NetworkLink.status)).all()
+    links = db.session.execute(
+        select(NetworkLink.status, NetworkLink.administrative_state)
+    ).all()
     incidents = db.session.execute(
         select(Incident.status, Incident.detection_ms, Incident.total_recovery_ms)
     ).all()
     open_alerts = db.session.scalar(
         select(func.count(Alert.id)).where(Alert.status != "RESOLVED")
     ) or 0
+    traffic_observation_count = db.session.scalar(select(func.count(TrafficObservation.id))) or 0
+    anomaly_count = db.session.scalar(
+        select(func.count(AnomalyPrediction.id)).where(
+            AnomalyPrediction.classification == "ANOMALOUS"
+        )
+    ) or 0
+    resolved_incidents = sum(
+        status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
+        for status, _, _ in incidents
+    )
 
     def average(values):
         measured = [value for value in values if value is not None]
         return round(sum(measured) / len(measured), 3) if measured else None
 
     completed_recoveries = sum(
-        status in ("RECOVERY_VERIFIED", "RECOVERY_FAILED")
+        status in ("RECOVERY_VERIFIED", "RECOVERY_FAILED", "INCIDENT_CLOSED")
         for status, _, _ in incidents
     )
-    successful_recoveries = sum(status == "RECOVERY_VERIFIED" for status, _, _ in incidents)
+    successful_recoveries = sum(
+        status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
+        for status, _, _ in incidents
+    )
     return {
         "total_devices": len(devices),
         "online_devices": sum(status not in FAILED_COMPONENT_STATES for status in devices),
         "offline_devices": sum(status in FAILED_COMPONENT_STATES for status in devices),
         "total_links": len(links),
-        "active_links": sum(status not in FAILED_COMPONENT_STATES for status in links),
-        "failed_links": sum(status in FAILED_COMPONENT_STATES for status in links),
+        "active_links": sum(
+            status not in FAILED_COMPONENT_STATES and administrative_state == "UP"
+            for status, administrative_state in links
+        ),
+        "failed_links": sum(
+            status in FAILED_COMPONENT_STATES or administrative_state != "UP"
+            for status, administrative_state in links
+        ),
         "active_incidents": sum(status in ACTIVE_INCIDENT_STATES for status, _, _ in incidents),
-        "successful_recoveries": successful_recoveries,
+        "successful_recoveries": resolved_incidents,
         "failed_recoveries": sum(status == "RECOVERY_FAILED" for status, _, _ in incidents),
         "average_recovery_ms": average(
             duration for status, _, duration in incidents if status == "RECOVERY_VERIFIED"
         ),
         "mttd_ms": average(detection for _, detection, _ in incidents),
         "mttr_ms": average(
-            duration for status, _, duration in incidents if status == "RECOVERY_VERIFIED"
+            duration for status, _, duration in incidents
+            if status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
         ),
         "recovery_success_rate": (
             round(successful_recoveries / completed_recoveries * 100, 2)
@@ -216,6 +243,8 @@ def _dashboard_metrics():
             else None
         ),
         "open_alerts": open_alerts,
+        "traffic_observation_count": traffic_observation_count,
+        "detected_anomalies": anomaly_count,
     }
 
 
@@ -242,7 +271,393 @@ def roles_required(*allowed_roles):
 
 @api_bp.get("/health")
 def health():
-    return jsonify({"status": "ok", "database": "connected"})
+    try:
+        db.session.execute(select(1))
+        return jsonify({"status": "ok", "database": "connected"})
+    except Exception:
+        current_app.logger.exception("Database readiness check failed")
+        return jsonify({"status": "error", "database": "disconnected"}), 503
+
+
+@api_bp.post("/traffic/observations")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def create_traffic_observation():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    source_type = str(payload.get("source_type", "")).strip().upper()
+    if source_type not in ("SIMULATED", "CSV_DATASET", "LIVE_CAPTURE", "APPLICATION_LOG"):
+        return jsonify({"error": "Unsupported observation source type"}), 400
+
+    integer_fields = ("source_port", "destination_port", "total_forward_packets",
+                      "total_backward_packets", "packets_sent", "packets_received",
+                      "total_bytes", "tcp_flag_count")
+    numeric_fields = ("flow_duration_ms", "packet_size_mean", "packet_size_std",
+                      "flow_packet_rate", "flow_byte_rate", "inter_arrival_mean_ms")
+    values = {}
+    for field in integer_fields:
+        value = payload.get(field)
+        if value is not None:
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                return jsonify({"error": f"{field} must be a non-negative integer"}), 400
+        values[field] = value
+    for field in numeric_fields:
+        value = payload.get(field)
+        if value is not None:
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+                return jsonify({"error": f"{field} must be a non-negative number"}), 400
+        values[field] = float(value) if value is not None else None
+    if (
+        values["packets_sent"] is not None
+        and values["packets_received"] is not None
+        and values["packets_received"] > values["packets_sent"]
+    ):
+        return jsonify({"error": "packets_received cannot exceed packets_sent"}), 400
+
+    source_address = payload.get("source_address")
+    destination_address = payload.get("destination_address")
+    protocol = payload.get("protocol")
+    features = payload.get("features")
+    if features is not None and not isinstance(features, dict):
+        return jsonify({"error": "features must be a JSON object"}), 400
+
+    observation = TrafficObservation(
+        source_type=source_type,
+        collection_status=str(payload.get("collection_status", "VALID")).strip().upper(),
+        source_address=str(source_address).strip() if source_address else None,
+        destination_address=str(destination_address).strip() if destination_address else None,
+        protocol=str(protocol).strip().upper() if protocol else None,
+        features=features or {},
+        **values,
+    )
+    db.session.add(observation)
+    db.session.commit()
+    emit_network_event("traffic.observation.created", "TRAFFIC_OBSERVATION", observation.id)
+    return jsonify({"observation": observation.to_dict()}), 201
+
+
+@api_bp.get("/traffic/observations")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def list_traffic_observations():
+    limit = min(500, max(1, int(request.args.get("limit", "100"))))
+    observations = db.session.scalars(
+        select(TrafficObservation).order_by(TrafficObservation.observed_at.desc()).limit(limit)
+    ).all()
+    return jsonify({"observations": [observation.to_dict() for observation in observations]})
+
+
+@api_bp.post("/traffic/observations/<int:observation_id>/predict")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def predict_traffic_observation(observation_id):
+    observation = db.session.get(TrafficObservation, observation_id)
+    if observation is None:
+        return jsonify({"error": "Traffic observation not found"}), 404
+    from .ml.service import predict
+    try:
+        prediction = predict(current_app, observation, "API")
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 409
+    except Exception as error:
+        current_app.logger.exception("Isolation Forest prediction failed")
+        return jsonify({"error": "Model prediction failed"}), 500
+    return jsonify({"prediction": prediction}), 200
+
+
+@api_bp.get("/ml/status")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def ml_status():
+    from .ml.service import status
+    return jsonify({"ml": status(current_app)}), 200
+
+
+@api_bp.get("/ml/datasets/cic-ids2017")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def cic_dataset_inventory():
+    from pathlib import Path
+
+    root = Path(current_app.root_path).parent.parent / "MachineLearningCSV"
+    if not root.exists():
+        root = Path(current_app.instance_path).parent / "MachineLearningCSV"
+    files = sorted(path for path in root.rglob("*.csv") if path.is_file()) if root.exists() else []
+    return jsonify({
+        "folder": str(root),
+        "available": bool(files),
+        "csv_files": [
+            {"name": path.name, "relative_path": str(path.relative_to(root)), "bytes": path.stat().st_size}
+            for path in files
+        ],
+    }), 200
+
+
+@api_bp.post("/ml/train/cic-ids2017")
+@roles_required("ADMINISTRATOR")
+def train_cic_ids2017():
+    from pathlib import Path
+    from .ml.dataset import load_cic_folder
+    from .ml.service import train
+
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        contamination = float(payload.get("contamination", 0.05))
+        random_seed = int(payload.get("random_seed", 42))
+        max_training_rows = int(payload.get("max_training_rows", 300000))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid CIC training parameters"}), 400
+    if not 0.001 <= contamination <= 0.5:
+        return jsonify({"error": "contamination must be from 0.001 to 0.5"}), 400
+    if not 10000 <= max_training_rows <= 1000000:
+        return jsonify({"error": "max_training_rows must be from 10000 to 1000000"}), 400
+
+    root = Path(current_app.root_path).parent.parent / "MachineLearningCSV"
+    if not root.exists():
+        root = Path(current_app.instance_path).parent / "MachineLearningCSV"
+    try:
+        features, labels, metadata = load_cic_folder(
+            root,
+            max_training_rows=max_training_rows,
+            random_seed=random_seed,
+        )
+        model_metadata, evaluation = train(
+            current_app,
+            contamination=contamination,
+            random_seed=random_seed,
+            dataset=(features, labels, metadata),
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="TRAIN_CIC_IDS2017_MODEL",
+        target_type="ML_MODEL",
+        target_id=model_metadata["model_version"],
+        details=f"Trained Isolation Forest using CIC-IDS2017: {metadata['rows_processed']} records",
+    ))
+    db.session.commit()
+    emit_network_event("ml.model.trained", "ML_MODEL", model_metadata["model_version"])
+    return jsonify({
+        "model": model_metadata,
+        "evaluation": evaluation,
+        "dataset": metadata,
+    }), 201
+
+
+@api_bp.post("/ml/train")
+@roles_required("ADMINISTRATOR")
+def train_ml_model():
+    from werkzeug.utils import secure_filename
+    from .ml.service import train
+
+    payload = request.get_json(silent=True) if request.is_json else {}
+    if not isinstance(payload, dict):
+        payload = {}
+    contamination = payload.get("contamination", 0.05)
+    random_seed = payload.get("random_seed", 42)
+    try:
+        contamination = float(contamination)
+        random_seed = int(random_seed)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid training parameters"}), 400
+    if not 0.001 <= contamination <= 0.5:
+        return jsonify({"error": "contamination must be from 0.001 to 0.5"}), 400
+
+    uploaded = request.files.get("dataset")
+    dataset = None
+    if uploaded is not None:
+        filename = secure_filename(uploaded.filename or "")
+        if not filename.lower().endswith(".csv"):
+            return jsonify({"error": "Only CSV dataset uploads are supported"}), 400
+        data_directory = os.path.join(current_app.instance_path, "datasets")
+        os.makedirs(data_directory, exist_ok=True)
+        dataset_path = os.path.join(data_directory, filename)
+        uploaded.save(dataset_path)
+        if os.path.getsize(dataset_path) > 100 * 1024 * 1024:
+            os.remove(dataset_path)
+            return jsonify({"error": "Dataset exceeds the 100 MB upload limit"}), 413
+        from .ml.dataset import validate_and_load_csv
+        try:
+            features, labels, metadata = validate_and_load_csv(dataset_path)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        metadata["dataset_name"] = filename
+        dataset = (features, labels, metadata)
+
+    try:
+        model_metadata, evaluation = train(
+            current_app,
+            contamination=contamination,
+            random_seed=random_seed,
+            dataset=dataset,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="TRAIN_ML_MODEL",
+        target_type="ML_MODEL",
+        target_id=model_metadata["model_version"],
+        details=f"Trained Isolation Forest using {model_metadata['dataset_name']}",
+    ))
+    db.session.commit()
+    emit_network_event("ml.model.trained", "ML_MODEL", model_metadata["model_version"])
+    return jsonify({"model": model_metadata, "evaluation": evaluation}), 201
+
+
+@api_bp.get("/ml/evaluations")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def ml_evaluations():
+    limit = min(100, max(1, int(request.args.get("limit", "20"))))
+    evaluations = db.session.scalars(
+        select(MLEvaluation).order_by(MLEvaluation.evaluated_at.desc()).limit(limit)
+    ).all()
+    return jsonify({"evaluations": [evaluation.to_dict() for evaluation in evaluations]})
+
+
+@api_bp.get("/ml/predictions")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def ml_predictions():
+    limit = min(500, max(1, int(request.args.get("limit", "100"))))
+    predictions = db.session.scalars(
+        select(AnomalyPrediction).order_by(AnomalyPrediction.predicted_at.desc()).limit(limit)
+    ).all()
+    return jsonify({"predictions": [prediction.to_dict() for prediction in predictions]})
+
+
+@api_bp.get("/decisions")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def decision_records():
+    limit = min(500, max(1, int(request.args.get("limit", "100"))))
+    decisions = db.session.scalars(
+        select(DecisionRecord).order_by(DecisionRecord.decided_at.desc()).limit(limit)
+    ).all()
+    return jsonify({"decisions": [decision.to_dict() for decision in decisions]})
+
+
+@api_bp.post("/decisions")
+@roles_required("ADMINISTRATOR")
+def create_decision():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    classification = str(payload.get("classification", "")).strip().upper()
+    severity = str(payload.get("severity", "")).strip().upper()
+    evidence = payload.get("evidence")
+    likely_cause = str(payload.get("likely_cause", "")).strip()
+    recommended_action = str(payload.get("recommended_action", "")).strip()
+    if classification not in ("CONNECTIVITY_FAULT", "TRAFFIC_ANOMALY", "UNKNOWN"):
+        return jsonify({"error": "Unsupported decision classification"}), 400
+    if severity not in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"):
+        return jsonify({"error": "Unsupported decision severity"}), 400
+    if evidence is not None and not isinstance(evidence, dict):
+        return jsonify({"error": "evidence must be a JSON object"}), 400
+    if not likely_cause or not recommended_action:
+        return jsonify({"error": "likely_cause and recommended_action are required"}), 400
+    record = DecisionRecord(
+        event_id=str(payload.get("event_id", "")).strip() or None,
+        incident_id=payload.get("incident_id"),
+        prediction_id=payload.get("prediction_id"),
+        classification=classification,
+        severity=severity,
+        evidence=evidence or {},
+        likely_cause=likely_cause,
+        confirmed_cause=str(payload.get("confirmed_cause")).strip() if payload.get("confirmed_cause") else None,
+        action_permissions="ADMIN_APPROVAL_REQUIRED" if payload.get("disruptive") is True else "SIMULATION_APPROVED",
+        recommended_action=recommended_action,
+        decision_outcome=str(payload.get("decision_outcome", "PENDING")).strip().upper(),
+    )
+    db.session.add(record)
+    db.session.commit()
+    emit_network_event("decision.created", "DECISION", record.id)
+    return jsonify({"decision": record.to_dict()}), 201
+
+
+@api_bp.get("/network/metrics")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def network_metrics():
+    recovery = db.session.scalars(
+        select(Incident).order_by(Incident.created_at.asc())
+    ).all()
+    recovery_times = [
+        incident.total_recovery_ms
+        for incident in recovery
+        if incident.total_recovery_ms is not None
+        and incident.status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
+    ]
+
+    packet_observations = db.session.scalars(
+        select(TrafficObservation).where(
+            TrafficObservation.packets_sent.is_not(None),
+            TrafficObservation.packets_received.is_not(None),
+        )
+    ).all()
+    packet_loss_values = []
+    for observation in packet_observations:
+        if (
+            observation.packets_sent
+            and observation.packets_sent > 0
+            and observation.packets_received <= observation.packets_sent
+        ):
+            loss = (
+                (observation.packets_sent - observation.packets_received)
+                / observation.packets_sent
+                * 100
+            )
+            packet_loss_values.append(max(0.0, min(100.0, loss)))
+
+    observations = db.session.scalars(
+        select(MonitoringObservation).order_by(MonitoringObservation.observed_at.asc())
+    ).all()
+    failed_states = set(FAILED_COMPONENT_STATES)
+    uptime_ms = 0.0
+    downtime_ms = 0.0
+    grouped = {}
+    for observation in observations:
+        grouped.setdefault(observation.observed_at.isoformat(), []).append(observation.status)
+    timestamps = sorted(grouped)
+    availability_pct = None
+    for index in range(len(timestamps)):
+        if index + 1 >= len(timestamps):
+            continue
+        start = datetime.fromisoformat(timestamps[index])
+        end = datetime.fromisoformat(timestamps[index + 1])
+        interval_ms = max(0.0, (end - start).total_seconds() * 1000)
+        failed = any(status in failed_states for status in grouped[timestamps[index]])
+        if failed:
+            downtime_ms += interval_ms
+        else:
+            uptime_ms += interval_ms
+    if uptime_ms + downtime_ms > 0:
+        availability_pct = round(uptime_ms / (uptime_ms + downtime_ms) * 100, 3)
+
+    latest_evaluation = db.session.scalar(
+        select(MLEvaluation).order_by(MLEvaluation.evaluated_at.desc()).limit(1)
+    )
+
+    return jsonify({
+        "network": {
+            "detection_rate": latest_evaluation.detection_rate if latest_evaluation else None,
+            "false_positive_rate": latest_evaluation.false_positive_rate if latest_evaluation else None,
+            "packet_loss_pct": (
+                round(sum(packet_loss_values) / len(packet_loss_values), 3)
+                if packet_loss_values
+                else None
+            ),
+            "downtime_ms": round(downtime_ms, 3) if uptime_ms + downtime_ms > 0 else None,
+            "availability_pct": availability_pct,
+            "recovery_time_ms": (
+                round(sum(recovery_times) / len(recovery_times), 3)
+                if recovery_times
+                else None
+            ),
+            "source": {
+                "packet_loss": "Persisted sent/received packet counts",
+                "availability": "Intervals between persisted monitoring observations",
+                "recovery_time": "Persisted verified/closed incident recovery timestamps",
+            },
+        }
+    }), 200
 
 
 @api_bp.get("/network/health")
@@ -546,6 +961,20 @@ def simulate_failure():
     )
     db.session.add(incident)
     db.session.flush()
+    from .network.decision_engine import decide_connectivity_fault
+    db.session.add(
+        decide_connectivity_fault(
+            component_type,
+            component_id,
+            incident_id=incident.id,
+            evidence={
+                "component_type": component_type,
+                "component_id": component_id,
+                "backup_route": backup_route,
+                "source": "SIMULATED_FAILURE_INJECTION",
+            },
+        )
+    )
     alert_created_ns = time.perf_counter_ns()
     incident.alert_created_ns = alert_created_ns
     incident.alert_created_at = utcnow()

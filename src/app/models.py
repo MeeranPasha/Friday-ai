@@ -348,3 +348,163 @@ class Alert(db.Model):
             "acknowledged_at": self.acknowledged_at.isoformat() if self.acknowledged_at else None,
             "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
         }
+
+
+class TrafficObservation(db.Model):
+    __tablename__ = "traffic_observations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    collection_status: Mapped[str] = mapped_column(String(32), nullable=False, default="VALID")
+    source_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    destination_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_port: Mapped[int | None] = mapped_column(nullable=True)
+    destination_port: Mapped[int | None] = mapped_column(nullable=True)
+    protocol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    flow_duration_ms: Mapped[float | None] = mapped_column(nullable=True)
+    total_forward_packets: Mapped[int | None] = mapped_column(nullable=True)
+    total_backward_packets: Mapped[int | None] = mapped_column(nullable=True)
+    packets_sent: Mapped[int | None] = mapped_column(nullable=True)
+    packets_received: Mapped[int | None] = mapped_column(nullable=True)
+    total_bytes: Mapped[int | None] = mapped_column(nullable=True)
+    packet_size_mean: Mapped[float | None] = mapped_column(nullable=True)
+    packet_size_std: Mapped[float | None] = mapped_column(nullable=True)
+    flow_packet_rate: Mapped[float | None] = mapped_column(nullable=True)
+    flow_byte_rate: Mapped[float | None] = mapped_column(nullable=True)
+    inter_arrival_mean_ms: Mapped[float | None] = mapped_column(nullable=True)
+    tcp_flag_count: Mapped[int | None] = mapped_column(nullable=True)
+    features: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "source_type": self.source_type,
+            "collection_status": self.collection_status,
+            "source_address": self.source_address,
+            "destination_address": self.destination_address,
+            "source_port": self.source_port,
+            "destination_port": self.destination_port,
+            "protocol": self.protocol,
+            "flow_duration_ms": self.flow_duration_ms,
+            "total_forward_packets": self.total_forward_packets,
+            "total_backward_packets": self.total_backward_packets,
+            "packets_sent": self.packets_sent,
+            "packets_received": self.packets_received,
+            "total_bytes": self.total_bytes,
+            "packet_size_mean": self.packet_size_mean,
+            "packet_size_std": self.packet_size_std,
+            "flow_packet_rate": self.flow_packet_rate,
+            "flow_byte_rate": self.flow_byte_rate,
+            "inter_arrival_mean_ms": self.inter_arrival_mean_ms,
+            "tcp_flag_count": self.tcp_flag_count,
+            "features": self.features or {},
+            "observed_at": self.observed_at.isoformat(),
+        }
+
+
+class AnomalyPrediction(db.Model):
+    __tablename__ = "anomaly_predictions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    observation_id: Mapped[int | None] = mapped_column(db.ForeignKey("traffic_observations.id"), nullable=True)
+    prediction_source: Mapped[str] = mapped_column(String(32), nullable=False)
+    classification: Mapped[str] = mapped_column(String(32), nullable=False)
+    anomaly_score: Mapped[float] = mapped_column(nullable=False)
+    decision_value: Mapped[float] = mapped_column(nullable=False)
+    processing_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    predicted_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    evidence: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "model_name": self.model_name,
+            "model_version": self.model_version,
+            "observation_id": self.observation_id,
+            "prediction_source": self.prediction_source,
+            "classification": self.classification,
+            "anomaly_score": self.anomaly_score,
+            "decision_value": self.decision_value,
+            "processing_status": self.processing_status,
+            "predicted_at": self.predicted_at.isoformat(),
+            "evidence": self.evidence or {},
+        }
+
+
+class MLEvaluation(db.Model):
+    __tablename__ = "ml_evaluations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dataset_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    dataset_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    feature_config: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    training_parameters: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    evaluation_parameters: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    confusion_matrix: Mapped[list] = mapped_column(db.JSON, default=list, nullable=False)
+    accuracy: Mapped[float | None] = mapped_column(nullable=True)
+    precision: Mapped[float | None] = mapped_column(nullable=True)
+    recall: Mapped[float | None] = mapped_column(nullable=True)
+    f1_score: Mapped[float | None] = mapped_column(nullable=True)
+    false_positive_rate: Mapped[float | None] = mapped_column(nullable=True)
+    detection_rate: Mapped[float | None] = mapped_column(nullable=True)
+    evaluated_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "dataset_name": self.dataset_name,
+            "dataset_version": self.dataset_version,
+            "model_name": self.model_name,
+            "model_version": self.model_version,
+            "feature_config": self.feature_config or {},
+            "training_parameters": self.training_parameters or {},
+            "evaluation_parameters": self.evaluation_parameters or {},
+            "confusion_matrix": self.confusion_matrix or [],
+            "accuracy": self.accuracy,
+            "precision": self.precision,
+            "recall": self.recall,
+            "f1_score": self.f1_score,
+            "false_positive_rate": self.false_positive_rate,
+            "detection_rate": self.detection_rate,
+            "evaluated_at": self.evaluated_at.isoformat(),
+        }
+
+
+class DecisionRecord(db.Model):
+    __tablename__ = "decision_records"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    incident_id: Mapped[int | None] = mapped_column(db.ForeignKey("incidents.id"), nullable=True)
+    prediction_id: Mapped[int | None] = mapped_column(db.ForeignKey("anomaly_predictions.id"), nullable=True)
+    classification: Mapped[str] = mapped_column(String(32), nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False)
+    evidence: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    likely_cause: Mapped[str] = mapped_column(String(500), nullable=False)
+    confirmed_cause: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    action_permissions: Mapped[str] = mapped_column(String(32), nullable=False)
+    recommended_action: Mapped[str] = mapped_column(String(500), nullable=False)
+    decision_outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "event_id": self.event_id,
+            "incident_id": self.incident_id,
+            "prediction_id": self.prediction_id,
+            "classification": self.classification,
+            "severity": self.severity,
+            "evidence": self.evidence or {},
+            "likely_cause": self.likely_cause,
+            "confirmed_cause": self.confirmed_cause,
+            "action_permissions": self.action_permissions,
+            "recommended_action": self.recommended_action,
+            "decision_outcome": self.decision_outcome,
+            "decided_at": self.decided_at.isoformat(),
+        }

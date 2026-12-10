@@ -4,3 +4,7 @@ Flask-Login==0.6.3
 argon2-cffi==25.1.0
 pytest==9.0.2
 Flask-SocketIO==5.7.2
+numpy>=2.0
+pandas>=2.2
+scikit-learn>=1.6
+joblib>=1.4

@@ -35,6 +35,11 @@ export default function DashboardShell({ role }) {
   const [analytics, setAnalytics] = useState(null);
   const [recoveryMetrics, setRecoveryMetrics] = useState(null);
   const [topology, setTopology] = useState(null);
+  const [trafficObservations, setTrafficObservations] = useState([]);
+  const [mlStatus, setMlStatus] = useState(null);
+  const [mlEvaluations, setMlEvaluations] = useState([]);
+  const [mlPredictions, setMlPredictions] = useState([]);
+  const [networkMetrics, setNetworkMetrics] = useState(null);
   const [analyticsDays, setAnalyticsDays] = useState("30");
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
@@ -52,19 +57,25 @@ export default function DashboardShell({ role }) {
     incidents: "Incidents",
     recovery: "Recovery Management",
     analytics: "Recovery Analytics",
+    ml: "ML Analytics",
     reports: "Reports",
     settings: "Settings",
   }[activeSection] || "Command Centre";
 
   const refreshData = useCallback(async () => {
     const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
-    const [dashboardData, monitoringData, alertData, incidentData, topologyData, engineData] = await Promise.all([
+    const [dashboardData, monitoringData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData] = await Promise.all([
       requestJson(dashboardUrl),
       requestJson("/api/monitoring/status"),
       requestJson("/api/alerts"),
       requestJson("/api/incidents"),
       requestJson("/api/topology"),
       requestJson("/api/analyst/status"),
+      requestJson("/api/traffic/observations?limit=100"),
+      requestJson("/api/ml/status"),
+      requestJson("/api/ml/evaluations?limit=20"),
+      requestJson("/api/ml/predictions?limit=100"),
+      requestJson("/api/network/metrics"),
     ]);
     const currentDashboard = {
       ...dashboardData,
@@ -76,6 +87,11 @@ export default function DashboardShell({ role }) {
     setAlerts(alertData.alerts || []);
     setIncidents(incidentData.incidents || []);
     setTopology(topologyData);
+    setTrafficObservations(trafficData.observations || []);
+    setMlStatus(mlStatusData.ml);
+    setMlEvaluations(evaluationData.evaluations || []);
+    setMlPredictions(predictionData.predictions || []);
+    setNetworkMetrics(networkMetricsData.network);
     return currentDashboard;
   }, [isAdmin]);
 
@@ -235,6 +251,28 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  async function trainCICModel() {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson("/api/ml/train/cic-ids2017", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ contamination: 0.05, random_seed: 42, max_training_rows: 300000 }),
+      });
+      setNotice(`CIC-IDS2017 model trained: ${result.model.model_version}.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const navItems = [
     { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
     { label: "Network Topology", path: "topology" },
@@ -244,6 +282,7 @@ export default function DashboardShell({ role }) {
     { label: "Incidents", path: "incidents" },
     { label: "Recovery", path: "recovery" },
     { label: "Analytics", path: "analytics" },
+    { label: "ML Analytics", path: "ml" },
     { label: "Reports", path: "reports" },
     ...(isAdmin ? [{ label: "Settings", path: "settings" }] : []),
   ];
@@ -252,6 +291,17 @@ export default function DashboardShell({ role }) {
     <TopologyWorkspace isAdmin={isAdmin} />
   ) : activeSection === "analytics" ? (
     <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
+  ) : activeSection === "ml" ? (
+    <MLAnalyticsView
+      mlStatus={mlStatus}
+      mlEvaluations={mlEvaluations}
+      mlPredictions={mlPredictions}
+      trafficObservations={trafficObservations}
+      networkMetrics={networkMetrics}
+      isAdmin={isAdmin}
+      busy={busy}
+      onTrainCIC={trainCICModel}
+    />
   ) : activeSection === "monitoring" ? (
     <MonitoringView
       isAdmin={isAdmin}
@@ -287,6 +337,11 @@ export default function DashboardShell({ role }) {
       monitoring={monitoring}
       alerts={alerts}
       incidents={incidents}
+      trafficObservations={trafficObservations}
+      mlStatus={mlStatus}
+      mlEvaluations={mlEvaluations}
+      mlPredictions={mlPredictions}
+      networkMetrics={networkMetrics}
       busy={busy}
       loading={!dashboard && !pageError}
       activeSection={activeSection}
@@ -574,6 +629,61 @@ function AnalyticsBars({ entries, value, renderValue, empty }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObservations, networkMetrics, isAdmin, busy, onTrainCIC }) {
+  const latest = mlStatus?.last_evaluation || mlEvaluations[0] || null;
+  return (
+    <section className="analytics-workspace">
+      <header className="analytics-toolbar">
+        <div><p className="dashboard-kicker">ISOLATION FOREST</p><h2>ML Analytics</h2></div>
+        <div>
+          {isAdmin && <button type="button" disabled={busy} onClick={onTrainCIC}>Train CIC-IDS2017 model</button>}
+          <span className="simulation-indicator">{mlStatus?.status || "MODEL NOT TRAINED"}</span>
+        </div>
+      </header>
+      <div className="analytics-grid">
+        <article className="command-panel">
+          <header><div><p>Model status</p><h2>{mlStatus?.model_version || "MODEL NOT TRAINED"}</h2></div></header>
+          <dl>
+            <div><dt>Observations</dt><dd>{trafficObservations.length}</dd></div>
+            <div><dt>Predictions</dt><dd>{mlPredictions.length}</dd></div>
+            <div><dt>Anomalies</dt><dd>{mlPredictions.filter((item) => item.classification === "ANOMALOUS").length}</dd></div>
+            <div><dt>Dataset</dt><dd>{mlStatus?.dataset_name || "Not trained"}</dd></div>
+          <div><dt>Records processed</dt><dd>{mlStatus?.rows_processed ?? "INSUFFICIENT DATA"}</dd></div>
+          <div><dt>Normal / attack</dt><dd>{mlStatus?.normal_records != null && mlStatus?.attack_records != null ? `${mlStatus.normal_records} / ${mlStatus.attack_records}` : "INSUFFICIENT DATA"}</dd></div>
+          <div><dt>Rejected / duplicates</dt><dd>{mlStatus?.rows_rejected != null ? `${mlStatus.rows_rejected} / ${mlStatus.dataset_metadata?.duplicates_removed ?? "—"}` : "INSUFFICIENT DATA"}</dd></div>
+          <div><dt>Last trained</dt><dd>{mlStatus?.trained_at ? new Date(mlStatus.trained_at).toLocaleString() : "Not trained"}</dd></div>
+          </dl>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Latest evaluation</p><h2>{latest ? "AVAILABLE" : "EVALUATION NOT AVAILABLE"}</h2></div></header>
+          {latest ? (
+            <dl>
+              <div><dt>Accuracy</dt><dd>{latest.accuracy ?? "—"}</dd></div>
+              <div><dt>Precision</dt><dd>{latest.precision ?? "—"}</dd></div>
+              <div><dt>Recall</dt><dd>{latest.recall ?? "—"}</dd></div>
+              <div><dt>F1</dt><dd>{latest.f1_score ?? "—"}</dd></div>
+              <div><dt>False-positive rate</dt><dd>{latest.false_positive_rate ?? "—"}</dd></div>
+              <div><dt>Detection rate</dt><dd>{latest.detection_rate ?? "—"}</dd></div>
+              <div><dt>Confusion matrix</dt><dd>{Array.isArray(latest.confusion_matrix) ? JSON.stringify(latest.confusion_matrix) : "—"}</dd></div>
+            </dl>
+          ) : (
+            <p>No labelled evaluation has been persisted.</p>
+          )}
+        </article>
+        <article className="command-panel">
+          <header><div><p>Network performance</p><h2>Measured values</h2></div></header>
+          <dl>
+            <div><dt>Packet loss</dt><dd>{networkMetrics?.packet_loss_pct ?? "INSUFFICIENT DATA"}</dd></div>
+            <div><dt>Downtime</dt><dd>{networkMetrics?.downtime_ms != null ? `${networkMetrics.downtime_ms} ms` : "INSUFFICIENT DATA"}</dd></div>
+            <div><dt>Availability</dt><dd>{networkMetrics?.availability_pct != null ? `${networkMetrics.availability_pct}%` : "INSUFFICIENT DATA"}</dd></div>
+            <div><dt>Recovery time</dt><dd>{networkMetrics?.recovery_time_ms != null ? `${networkMetrics.recovery_time_ms} ms` : "INSUFFICIENT DATA"}</dd></div>
+          </dl>
+        </article>
+      </div>
+    </section>
   );
 }
 

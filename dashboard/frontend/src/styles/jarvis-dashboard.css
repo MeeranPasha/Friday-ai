@@ -168,6 +168,8 @@ background:radial-gradient(1200px 700px at 70% -10%,rgba(18,120,190,.22),transpa
 /* map */
 :where(.fr-app) .map-panel{display:flex;flex-direction:column;min-height:480px;background:linear-gradient(180deg,rgba(3,12,24,.92),rgba(2,8,16,.96))}
 :where(.fr-app) .map-wrap{position:relative;flex:1;min-height:390px;overflow:hidden;border-top:1px solid var(--line2);background:radial-gradient(circle at 50% 55%,rgba(18,120,190,.14),transparent 65%)}
+.flat-network-map{min-height:390px;border-top:1px solid var(--line2);background:radial-gradient(circle at 50% 50%,rgba(18,120,190,.14),transparent 65%),linear-gradient(rgba(34,230,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(34,230,255,.035) 1px,transparent 1px);background-size:auto,24px 24px,24px 24px;overflow:hidden}
+.flat-network-map svg{width:100%;height:390px}
 :where(.fr-app) .map-wrap canvas{position:absolute;inset:0;display:block;touch-action:pan-y;cursor:grab;outline:none}
 :where(.fr-app) .map-sim{position:absolute;left:12px;top:10px;font:500 10px var(--mono);letter-spacing:.1em;color:var(--warn);pointer-events:none;display:flex;gap:6px;align-items:center}
 :where(.fr-app) .map-ctrl{position:absolute;top:10px;right:10px;display:flex;flex-direction:column;gap:6px;z-index:3}
