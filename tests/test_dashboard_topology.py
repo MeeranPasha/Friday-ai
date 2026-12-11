@@ -18,6 +18,7 @@ from src.app.models import (
     SystemSetting,
     TrafficObservation,
     TopologySnapshot,
+    PacketTracerConnection,
 )
 from src.app.integrations.packet_tracer import PacketTracerAdapter
 
@@ -102,6 +103,27 @@ def test_packet_tracer_status_is_honest_about_direct_api_support(client):
     assert status["topology_import_supported"] is True
 
 
+def test_packet_tracer_status_persists_actual_detection_state(client):
+    headers = login_as(client, "admin")
+    response = client.get("/api/integrations/packet-tracer/status", headers=headers)
+    assert response.status_code == 200
+    status = response.json["packet_tracer"]
+    assert status["connection_status"] in (
+        "PACKET_TRACER_NOT_INSTALLED",
+        "PACKET_TRACER_DETECTED",
+        "PACKET_TRACER_RUNNING",
+    )
+    assert "executable_found" in status
+    assert "running" in status
+    assert "bundled_project_count" in status
+    with client.application.app_context():
+        record = db.session.scalar(
+            select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1)
+        )
+        assert record is not None
+        assert record.last_checked_at is not None
+
+
 def test_admin_can_import_packet_tracer_json_topology(client):
     headers = login_as(client, "admin")
     response = client.post(
@@ -124,6 +146,9 @@ def test_admin_can_import_packet_tracer_json_topology(client):
     assert topology.json["mode"] == "PACKET_TRACER"
     assert len(topology.json["devices"]) == 2
     assert len(topology.json["links"]) == 1
+    status = client.get("/api/integrations/packet-tracer/status", headers=headers)
+    assert status.status_code == 200
+    assert status.json["packet_tracer"]["integration_status"] == "INTEGRATION_READY"
 
 
 def test_analyst_cannot_import_packet_tracer_topology(client):

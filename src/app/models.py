@@ -475,6 +475,41 @@ class MLEvaluation(db.Model):
         }
 
 
+class PacketTracerConnection(db.Model):
+    __tablename__ = "packet_tracer_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    executable_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    installed_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    running: Mapped[bool] = mapped_column(default=False, nullable=False)
+    selected_topology_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    topology_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    topology_source: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    device_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    link_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    integration_status: Mapped[str] = mapped_column(String(32), default="NOT_INSTALLED", nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    details: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "executable_path": self.executable_path,
+            "installed_version": self.installed_version,
+            "running": self.running,
+            "selected_topology_path": self.selected_topology_path,
+            "topology_format": self.topology_format,
+            "topology_source": self.topology_source,
+            "device_count": self.device_count,
+            "link_count": self.link_count,
+            "integration_status": self.integration_status,
+            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
+            "last_synced_at": self.last_synced_at.isoformat() if self.last_synced_at else None,
+            "details": self.details or {},
+        }
+
+
 class DecisionRecord(db.Model):
     __tablename__ = "decision_records"
 

@@ -144,6 +144,27 @@ Set `FRIDAY_PACKET_TRACER_EXECUTABLE` to an explicit executable path when
 auto-detection cannot find Packet Tracer. No executable path or credential is
 stored in the database or frontend.
 
+### Detected installation on this laptop
+
+The inspected Windows environment currently reports:
+
+- OS: Windows 11 64-bit
+- Application: Cisco Packet Tracer 9.0.1
+- Installed version: `9.0.1.858`
+- Executable:
+  `C:\Program Files\Cisco Packet Tracer 9.0.1\bin\PacketTracer.exe`
+- Launch mechanism verified: executable plus optional `.pkt` argument
+- Bundled `.pkt` project examples: 293
+- Current running state: detected, not running
+- Direct proprietary `.pkt` parsing: unavailable and intentionally not attempted
+- Verified external API: none found in the installed help or executable inventory
+
+The dashboard reports `PACKET_TRACER_DETECTED` when this executable is found and
+not running. It reports `PACKET_TRACER_RUNNING` after launch, `TOPOLOGY_LOADED`
+after a `.pkt` selection or launch, and `INTEGRATION_READY` after a structured
+JSON topology manifest has been imported. Direct Packet Tracer control remains
+separate from NetworkX simulation.
+
 ## Traffic and ML workflow
 
 The system accepts structured traffic observations through

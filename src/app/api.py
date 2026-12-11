@@ -21,6 +21,7 @@ from .models import (
     MonitoringObservation,
     NetworkDevice,
     NetworkLink,
+    PacketTracerConnection,
     RecoveryVerification,
     Role,
     SystemSetting,
@@ -799,6 +800,29 @@ def monitoring_check():
 def packet_tracer_status():
     from .integrations.packet_tracer import PacketTracerAdapter
     status = PacketTracerAdapter().status()
+    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
+    if record is None:
+        record = PacketTracerConnection()
+        db.session.add(record)
+    record.executable_path = status["executable"]
+    record.installed_version = status["installed_version"]
+    record.running = status["running"]
+    record.last_checked_at = utcnow()
+    record.details = status
+    if status["executable"] is None:
+        record.integration_status = "NOT_INSTALLED"
+    elif status["running"]:
+        record.integration_status = "PACKET_TRACER_RUNNING"
+    elif record.integration_status == "INTEGRATION_READY" and record.topology_format == "JSON":
+        record.integration_status = "INTEGRATION_READY"
+    elif record.topology_format and record.selected_topology_path:
+        record.integration_status = "TOPOLOGY_LOADED"
+    else:
+        record.integration_status = "PACKET_TRACER_DETECTED"
+    db.session.commit()
+    status["connection"] = record.to_dict()
+    status["topology_loaded"] = bool(record.topology_format and record.selected_topology_path)
+    status["integration_status"] = record.integration_status
     status["network_mode"] = current_app.extensions["friday_network_mode"]
     status["topology_source"] = (
         "CISCO_PACKET_TRACER"
@@ -824,6 +848,20 @@ def packet_tracer_launch():
         target_id="CISCO_PACKET_TRACER",
         details=f"Launched Packet Tracer{(' with ' + pkt_path) if pkt_path else ''}",
     ))
+    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
+    if record is None:
+        record = PacketTracerConnection()
+        db.session.add(record)
+    record.running = True
+    record.executable_path = PacketTracerAdapter().find_executable()
+    record.installed_version = PacketTracerAdapter().detect_installed_version()
+    record.integration_status = "PACKET_TRACER_RUNNING"
+    record.last_checked_at = utcnow()
+    if pkt_path:
+        record.selected_topology_path = str(Path(pkt_path).expanduser().resolve())
+        record.topology_format = "PKT"
+        record.topology_source = "CISCO_PACKET_TRACER"
+        record.integration_status = "TOPOLOGY_LOADED"
     db.session.commit()
     return jsonify({"packet_tracer": result}), 200
 
@@ -859,6 +897,19 @@ def packet_tracer_upload():
         target_id=filename,
         details="Operator uploaded a .pkt file and opened it in Cisco Packet Tracer; proprietary topology parsing was not performed.",
     ))
+    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
+    if record is None:
+        record = PacketTracerConnection()
+        db.session.add(record)
+    record.running = True
+    record.executable_path = PacketTracerAdapter().find_executable()
+    record.installed_version = PacketTracerAdapter().detect_installed_version()
+    record.selected_topology_path = str(destination)
+    record.topology_format = "PKT"
+    record.topology_source = "CISCO_PACKET_TRACER"
+    record.integration_status = "TOPOLOGY_LOADED"
+    record.last_synced_at = utcnow()
+    record.details = {"pkt_launch": True, "direct_parsing": False}
     db.session.commit()
     return jsonify({
         "packet_tracer": result,
@@ -942,6 +993,22 @@ def packet_tracer_import():
             f"{len(topology['links'])} connections"
         ),
     ))
+    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
+    if record is None:
+        record = PacketTracerConnection()
+        db.session.add(record)
+    record.selected_topology_path = None
+    record.topology_format = "JSON"
+    record.topology_source = "CISCO_PACKET_TRACER_MANIFEST"
+    record.device_count = len(devices)
+    record.link_count = len(topology["links"])
+    record.integration_status = "INTEGRATION_READY"
+    record.last_synced_at = utcnow()
+    record.details = {
+        "structured_manifest": True,
+        "device_count": len(devices),
+        "link_count": len(topology["links"]),
+    }
     db.session.commit()
     current_app.extensions["friday_network_mode"] = "PACKET_TRACER"
     current_app.extensions["friday_active_route"] = None

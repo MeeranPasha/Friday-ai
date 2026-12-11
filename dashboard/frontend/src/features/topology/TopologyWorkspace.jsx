@@ -34,6 +34,7 @@ export default function TopologyWorkspace({ isAdmin }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [fileName, setFileName] = useState("");
+  const [packetTracer, setPacketTracer] = useState(null);
   const fileRef = useRef(null);
 
   async function loadTopology() {
@@ -44,7 +45,29 @@ export default function TopologyWorkspace({ isAdmin }) {
 
   useEffect(() => {
     loadTopology().catch((loadError) => setError(loadError.message));
+    refreshPacketTracer();
   }, []);
+
+  async function refreshPacketTracer() {
+    try {
+      const data = await requestJson("/api/integrations/packet-tracer/status");
+      setPacketTracer(data.packet_tracer);
+    } catch (statusError) {
+      setError(statusError.message);
+    }
+  }
+
+  async function connectPacketTracer() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await refreshPacketTracer();
+      setNotice("Cisco Packet Tracer connection status refreshed.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const nodes = useMemo(() => (topology?.devices || []).map((device, index) => ({
     id: device.device_id,
@@ -91,6 +114,7 @@ export default function TopologyWorkspace({ isAdmin }) {
         body: JSON.stringify({ pkt_path: null }),
       });
       setNotice("Cisco Packet Tracer launch requested.");
+      await refreshPacketTracer();
     } catch (launchError) {
       setError(launchError.message);
     } finally {
@@ -117,6 +141,7 @@ export default function TopologyWorkspace({ isAdmin }) {
           body: form,
         });
         setNotice(result.message);
+        await refreshPacketTracer();
       } else if (lowerName.endsWith(".json")) {
         const payload = JSON.parse(await file.text());
         const result = await requestJson("/api/integrations/packet-tracer/import", {
@@ -126,6 +151,7 @@ export default function TopologyWorkspace({ isAdmin }) {
         });
         setNotice(`Imported ${result.topology.device_count} devices and ${result.topology.link_count} connections.`);
         await loadTopology();
+        await refreshPacketTracer();
       } else {
         throw new Error("Choose a Cisco .pkt file or a structured .json topology export.");
       }
@@ -166,6 +192,9 @@ export default function TopologyWorkspace({ isAdmin }) {
         </div>
         {isAdmin && (
           <div className="topology-toolbar-actions cisco-topology-actions">
+            <button type="button" onClick={connectPacketTracer} disabled={busy}>
+              Connect to Packet Tracer
+            </button>
             <button type="button" onClick={openPacketTracer} disabled={busy}>
               Open Cisco Packet Tracer
             </button>
@@ -189,6 +218,17 @@ export default function TopologyWorkspace({ isAdmin }) {
           </div>
         )}
       </header>
+
+      {packetTracer && (
+        <div className="cisco-connection-panel" role="status">
+          <span><b>Status</b>{packetTracer.integration_status}</span>
+          <span><b>Version</b>{packetTracer.installed_version || "Unknown"}</span>
+          <span><b>Executable</b>{packetTracer.executable || "Not detected"}</span>
+          <span><b>Running</b>{packetTracer.running ? "YES" : "NO"}</span>
+          <span><b>Topology</b>{packetTracer.topology_loaded ? "LOADED" : packetTracer.connection?.topology_format || "NOT LOADED"}</span>
+          <span><b>Devices / Links</b>{packetTracer.connection?.device_count ?? 0} / {packetTracer.connection?.link_count ?? 0}</span>
+        </div>
+      )}
 
       {error && <div className="topology-message topology-error" role="alert">{error}</div>}
       {notice && <div className="topology-message" role="status">{notice}</div>}

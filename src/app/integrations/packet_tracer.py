@@ -3,6 +3,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+if os.name == "nt":
+    import winreg
+
 
 SUPPORTED_DEVICE_TYPES = {
     "ROUTER", "CORE_ROUTER", "EDGE_ROUTER", "WIRELESS_ROUTER", "SWITCH",
@@ -27,6 +30,8 @@ class PacketTracerAdapter:
     def find_executable(self):
         configured = os.getenv("FRIDAY_PACKET_TRACER_EXECUTABLE", "").strip()
         candidates = [configured] if configured else []
+        candidates.append(r"C:\Program Files\Cisco Packet Tracer 9.0.1\bin\PacketTracer.exe")
+        candidates.append(r"C:\Program Files\Cisco Packet Tracer\bin\PacketTracer.exe")
         for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
             base = os.getenv(variable)
             if base:
@@ -47,13 +52,103 @@ class PacketTracerAdapter:
                 return str(resolved_path.resolve())
         return None
 
+    def detect_installed_version(self):
+        if os.name != "nt":
+            return None
+        roots = (
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        )
+        for root, uninstall in roots:
+            try:
+                with winreg.OpenKey(root, uninstall) as key:
+                    for index in range(winreg.QueryInfoKey(key)[0]):
+                        try:
+                            subkey_name = winreg.EnumKey(key, index)
+                            with winreg.OpenKey(key, subkey_name) as subkey:
+                                values = {}
+                                for name in ("DisplayName", "DisplayVersion", "InstallLocation"):
+                                    try:
+                                        values[name] = winreg.QueryValueEx(subkey, name)[0]
+                                    except OSError:
+                                        pass
+                                display_name = str(values.get("DisplayName", "")).lower()
+                                if "cisco packet tracer" in display_name:
+                                    return values.get("DisplayVersion")
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return None
+
+    def detect_running(self, executable=None):
+        if os.name != "nt":
+            return False
+        try:
+            output = subprocess.check_output(
+                ["tasklist", "/FI", "IMAGENAME eq PacketTracer.exe", "/FO", "CSV", "/NH"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+            return "PacketTracer.exe" in output
+        except (subprocess.SubprocessError, OSError):
+            return False
+
+    def project_inventory(self, limit=100):
+        roots = []
+        install_location = r"C:\Program Files\Cisco Packet Tracer 9.0.1\saves"
+        if Path(install_location).is_dir():
+            roots.append(Path(install_location))
+        home = Path(os.path.expanduser("~"))
+        for candidate in (home / "Documents", home / "Desktop", home / "Downloads"):
+            if candidate.is_dir():
+                roots.append(candidate)
+        projects = []
+        seen = set()
+        for root in roots:
+            try:
+                for path in root.rglob("*.pkt"):
+                    resolved = str(path.resolve())
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        projects.append({
+                            "path": resolved,
+                            "name": path.name,
+                            "size": path.stat().st_size,
+                            "modified": path.stat().st_mtime,
+                        })
+                    if len(projects) >= limit:
+                        break
+            except (OSError, PermissionError):
+                continue
+            if len(projects) >= limit:
+                break
+        projects.sort(key=lambda item: item["modified"], reverse=True)
+        return projects
+
     def status(self):
         executable = self.find_executable()
+        version = self.detect_installed_version()
+        running = self.detect_running(executable)
+        projects = self.project_inventory(limit=25)
+        if executable is None:
+            state = "PACKET_TRACER_NOT_INSTALLED"
+        elif running:
+            state = "PACKET_TRACER_RUNNING"
+        else:
+            state = "PACKET_TRACER_DETECTED"
         return {
             "integration": self.name,
-            "available": True,
+            "connection_status": state,
+            "available": executable is not None,
             "executable_found": executable is not None,
             "executable": executable,
+            "installed_version": version,
+            "running": running,
+            "bundled_project_count": len(self.project_inventory(limit=500)),
+            "project_files": projects,
             "pkt_launch_supported": executable is not None,
             "direct_pkt_parsing_supported": False,
             "direct_api_supported": False,
