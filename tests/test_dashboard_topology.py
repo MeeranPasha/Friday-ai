@@ -1,3 +1,5 @@
+import io
+
 from flask import current_app
 from sqlalchemy import delete, select
 
@@ -132,6 +134,17 @@ def test_analyst_cannot_import_packet_tracer_topology(client):
         json={"devices": [], "links": []},
     )
     assert response.status_code == 403
+
+
+def test_packet_tracer_file_upload_rejects_non_pkt_files(client):
+    headers = login_as(client, "admin")
+    response = client.post(
+        "/api/integrations/packet-tracer/upload",
+        headers=headers,
+        data={"file": (io.BytesIO(b"{}"), "topology.json")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 400
 
 
 def test_packet_tracer_manual_disconnect_and_restore_use_shared_engine(client):

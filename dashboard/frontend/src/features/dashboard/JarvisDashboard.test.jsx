@@ -42,10 +42,10 @@ describe("FRIDAY dashboard implementation", () => {
     expect(dashboard).toContain("metrics?.packet_event_count");
     expect(dashboard).toContain("metrics?.traffic_observation_count");
     expect(dashboard).toContain("metrics?.detected_anomalies ?? \"—\"");
-    expect(topology).toContain("No network topology created yet. Add devices and connections to begin.");
+    expect(topology).toContain("No network topology imported");
   });
 
-  it("includes the Packet Tracer integration and premium palette", () => {
+  it("includes Cisco controls in topology and the premium palette", () => {
     const shell = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
       "utf8",
@@ -58,9 +58,15 @@ describe("FRIDAY dashboard implementation", () => {
       path.resolve(process.cwd(), "src/styles/tokens.css"),
       "utf8",
     );
-    expect(shell).toContain("Cisco Packet Tracer");
-    expect(shell).toContain("PacketTracerView");
-    expect(dashboard).toContain("packet-tracer");
+    expect(shell).not.toContain('packet-tracer" ?');
+    expect(dashboard).not.toContain('section="packet-tracer"');
+    const topology = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
+      "utf8",
+    );
+    expect(topology).toContain("Open Cisco Packet Tracer");
+    expect(topology).toContain("Import Cisco file");
+    expect(topology).not.toContain("Device Library");
     expect(tokens).toContain("--color-bg: #080D19");
   });
 });

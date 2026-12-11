@@ -51,8 +51,6 @@ export default function DashboardShell({ role }) {
   const pageTitle = {
     overview: isAdmin ? "Command Centre" : "SOC Overview",
     topology: "Network Topology",
-    packetTracer: "Cisco Packet Tracer",
-    devices: "Device Management",
     monitoring: "Monitoring",
     alerts: "Alerts",
     incidents: "Incidents",
@@ -276,16 +274,9 @@ export default function DashboardShell({ role }) {
     }
   }
 
-  async function refreshPacketTracer() {
-    const data = await requestJson("/api/integrations/packet-tracer/status");
-    return data.packet_tracer;
-  }
-
   const navItems = [
     { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
     { label: "Network Topology", path: "topology" },
-    { label: "Cisco Packet Tracer", path: "packet-tracer" },
-    { label: "Devices", path: "devices" },
     { label: "Monitoring", path: "monitoring" },
     { label: "Alerts", path: "alerts" },
     { label: "Incidents", path: "incidents" },
@@ -296,21 +287,10 @@ export default function DashboardShell({ role }) {
     ...(isAdmin ? [{ label: "Settings", path: "settings" }] : []),
   ];
   const navLink = (path) => `${basePath}${path ? `/${path}` : ""}`;
-  const featureContent = activeSection === "topology" || activeSection === "devices" ? (
+  const featureContent = activeSection === "topology" ? (
     <TopologyWorkspace isAdmin={isAdmin} />
   ) : activeSection === "analytics" ? (
     <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
-  ) : activeSection === "packet-tracer" ? (
-    <PacketTracerView
-      isAdmin={isAdmin}
-      csrfToken={csrfToken}
-      busy={busy}
-      onBusyChange={setBusy}
-      onNotice={setNotice}
-      onError={setPageError}
-      refreshData={refreshData}
-      refreshStatus={refreshPacketTracer}
-    />
   ) : activeSection === "ml" ? (
     <MLAnalyticsView
       mlStatus={mlStatus}
@@ -441,7 +421,7 @@ function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onM
               <NavLink to={`${isAdmin ? "/admin" : "/analyst"}/topology`}>Open topology workspace</NavLink>
             </div>
           ) : (
-            <EmptyState title="No network topology created yet. Add devices and connections to begin." />
+            <EmptyState title="No network topology imported." />
           )}
         </article>
         <article className="command-panel activity-panel">

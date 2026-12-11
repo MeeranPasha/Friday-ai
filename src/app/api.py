@@ -1,5 +1,6 @@
 from functools import wraps
 import time
+from pathlib import Path
 import os
 from datetime import datetime, timedelta, timezone
 from io import StringIO
@@ -825,6 +826,46 @@ def packet_tracer_launch():
     ))
     db.session.commit()
     return jsonify({"packet_tracer": result}), 200
+
+
+@api_bp.post("/integrations/packet-tracer/upload")
+@roles_required("ADMINISTRATOR")
+def packet_tracer_upload():
+    from werkzeug.utils import secure_filename
+    from .integrations.packet_tracer import PacketTracerAdapter
+
+    uploaded = request.files.get("file")
+    if uploaded is None:
+        return jsonify({"error": "A Cisco topology file is required"}), 400
+    filename = secure_filename(uploaded.filename or "")
+    if not filename:
+        return jsonify({"error": "Invalid Cisco topology filename"}), 400
+    if not filename.lower().endswith(".pkt"):
+        return jsonify({"error": "Upload a Cisco Packet Tracer .pkt file"}), 400
+
+    directory = Path(current_app.instance_path) / "packet_tracer_imports"
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / filename
+    uploaded.save(destination)
+
+    result = PacketTracerAdapter().launch(str(destination))
+    if not result["launched"]:
+        return jsonify({"error": result["error"], "packet_tracer": PacketTracerAdapter().status()}), 404
+
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="IMPORT_PACKET_TRACER_FILE",
+        target_type="EXTERNAL_INTEGRATION",
+        target_id=filename,
+        details="Operator uploaded a .pkt file and opened it in Cisco Packet Tracer; proprietary topology parsing was not performed.",
+    ))
+    db.session.commit()
+    return jsonify({
+        "packet_tracer": result,
+        "topology_imported": False,
+        "format": "PKT",
+        "message": "The .pkt file was opened in Cisco Packet Tracer. Import a structured JSON topology to synchronize FRIDAY AI.",
+    }), 200
 
 
 @api_bp.post("/integrations/packet-tracer/import")

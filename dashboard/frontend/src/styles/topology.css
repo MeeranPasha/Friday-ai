@@ -347,3 +347,93 @@
     min-height: 360px;
   }
 }
+
+.cisco-topology-workspace {
+  min-height: calc(100vh - 180px);
+}
+
+.cisco-topology-toolbar {
+  align-items: center;
+  padding: 16px;
+  background: linear-gradient(135deg, rgba(17, 29, 49, 0.96), rgba(13, 21, 38, 0.94));
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+}
+
+.cisco-topology-toolbar h2 {
+  margin: 4px 0;
+  font-size: 1.35rem;
+}
+
+.cisco-topology-toolbar p {
+  margin: 4px 0 0;
+  color: var(--color-text-muted);
+}
+
+.cisco-topology-actions button,
+.cisco-import-button,
+.cisco-empty-actions button,
+.cisco-empty-actions label {
+  display: inline-grid;
+  place-items:center;
+  min-height: 42px;
+  padding: 9px 14px;
+  color: #fff;
+  background: linear-gradient(135deg, #3978FF, #9270FF);
+  border: 1px solid rgba(0, 212, 255, 0.34);
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 700;
+  text-align:center;
+}
+
+.cisco-topology-actions .danger-button {
+  background: rgba(255,82,104,.12);
+  border-color: rgba(255,82,104,.4);
+}
+
+.cisco-topology-canvas {
+  height: min(68vh, 620px);
+  min-height: 420px;
+}
+
+.cisco-empty-state {
+  gap: 12px;
+}
+
+.cisco-empty-state strong {
+  font-size: 1.15rem;
+}
+
+.cisco-empty-actions {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:10px;
+  margin-top:8px;
+}
+
+.topology-file-name {
+  margin: 8px 0;
+  color: var(--color-text-muted);
+  font:500 10px var(--font-mono);
+}
+
+.cisco-topology-node {
+  display:grid;
+  gap:3px;
+  min-width:130px;
+  text-align:center;
+}
+
+.cisco-topology-node strong {
+  color:var(--color-text);
+  font-size:.78rem;
+}
+
+.cisco-topology-node span,
+.cisco-topology-node small {
+  color:var(--color-text-muted);
+  font:500 9px var(--font-mono);
+  text-transform:uppercase;
+}

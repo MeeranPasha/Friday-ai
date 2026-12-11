@@ -78,7 +78,6 @@ function formatMetric(value) {
 const SIDE_ITEMS = [
   { k: "command", label: "Command Centre", icon: "command", section: "overview" },
   { k: "topology", label: "Network Topology", icon: "topology", section: "topology" },
-  { k: "packet", label: "Cisco Packet Tracer", icon: "topology", section: "packet-tracer" },
   { k: "monitor", label: "Monitoring", icon: "monitor", section: "monitoring" },
   { k: "sim", label: "Failure Simulation", icon: "sim", section: "topology" },
   { k: "recovery", label: "Recovery Management", icon: "recovery", section: "recovery" },
@@ -889,7 +888,7 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
         <h2>3D FRIDAY NETWORK COMMAND MAP</h2>
         <div className="pt-r"><span className="sim-tag">PERSISTED TOPOLOGY</span></div>
       </header>
-      {NODES.length === 0 && <div className="note">No network topology created yet. Add devices and connections to begin.</div>}
+      {NODES.length === 0 && <div className="note">No network topology imported. Open or import through Cisco Packet Tracer.</div>}
       <div className="map-wrap" ref={wrapRef}>
         <canvas
           ref={canvasRef}
@@ -1164,7 +1163,7 @@ function FlatNetworkMap({ topology, selectedId, onSelect, loading }) {
       ) : !topology ? (
         <div className="empty">Topology data unavailable.</div>
       ) : devices.length === 0 ? (
-        <div className="empty">No network topology created yet. Add devices and connections to begin.</div>
+        <div className="empty">No network topology imported. Open or import through Cisco Packet Tracer.</div>
       ) : (
         <div className="flat-network-map" role="img" aria-label={`Topology map with ${devices.length} devices and ${links.length} links`}>
           <svg viewBox="0 0 850 520" preserveAspectRatio="xMidYMid meet">
