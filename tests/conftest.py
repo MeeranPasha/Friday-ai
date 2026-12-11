@@ -7,7 +7,7 @@ from src.app.models import Role, User, NetworkDevice, NetworkLink
 
 
 @pytest.fixture
-def app():
+def app(tmp_path):
     app = create_app(
         {
             "TESTING": True,
@@ -16,6 +16,7 @@ def app():
             "SESSION_COOKIE_SECURE": False,
         }
     )
+    app.instance_path = str(tmp_path)
     with app.app_context():
         admin = User(
             username="admin",

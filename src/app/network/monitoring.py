@@ -10,7 +10,6 @@ from ..models import (
     NetworkDevice,
     NetworkLink,
     RecoveryVerification,
-    TrafficObservation,
     utcnow,
 )
 from sqlalchemy import select
@@ -137,44 +136,6 @@ class MonitoringService:
                     route_endpoints,
                 )
             self._advance_recoveries()
-            traffic_observations = []
-            for observation in observations:
-                traffic_status = "VALID" if observation.status in ("HEALTHY", "FAILED") else "SUSPECTED"
-                traffic_observation = TrafficObservation(
-                    source_type="SIMULATED",
-                    collection_status=traffic_status,
-                    source_address=observation.component_id,
-                    destination_address=None,
-                    protocol="APPLICATION",
-                    flow_duration_ms=float(self.interval_seconds * 1000),
-                    total_forward_packets=None,
-                    total_backward_packets=None,
-                    packets_sent=None,
-                    packets_received=None,
-                    total_bytes=None,
-                    packet_size_mean=None,
-                    packet_size_std=None,
-                    flow_packet_rate=None,
-                    flow_byte_rate=None,
-                    inter_arrival_mean_ms=None,
-                    tcp_flag_count=None,
-                    features={
-                        "monitoring_status": observation.status,
-                        "component_type": observation.component_type,
-                        "component_id": observation.component_id,
-                    },
-                )
-                db.session.add(traffic_observation)
-                traffic_observations.append(traffic_observation)
-            db.session.commit()
-            try:
-                from ..ml.service import load_model, predict
-                model, _ = load_model(self.app)
-                if model is not None:
-                    for traffic_observation in traffic_observations:
-                        predict(self.app, traffic_observation, "MONITORING")
-            except Exception:
-                pass
             self.last_check_at = observations[-1].observed_at.isoformat() if observations else None
             self.last_error = None
             emit_network_health_if_changed()

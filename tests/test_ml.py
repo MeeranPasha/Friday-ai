@@ -62,7 +62,7 @@ def test_traffic_observation_validation_and_persistence(client):
     invalid = client.post(
         "/api/traffic/observations",
         headers={"X-CSRF-Token": token},
-        json={"source_type": "SIMULATED", "total_forward_packets": -1},
+        json={"source_type": "APPLICATION_LOG", "total_forward_packets": -1},
     )
     assert invalid.status_code == 400
 
@@ -70,7 +70,7 @@ def test_traffic_observation_validation_and_persistence(client):
         "/api/traffic/observations",
         headers={"X-CSRF-Token": token},
         json={
-            "source_type": "SIMULATED",
+            "source_type": "APPLICATION_LOG",
             "source_address": "h1",
             "destination_address": "h2",
             "protocol": "TCP",
@@ -90,6 +90,17 @@ def test_traffic_observation_validation_and_persistence(client):
     assert any(item["id"] == observation_id for item in listed.json["observations"])
 
 
+def test_unsupported_simulated_and_live_capture_sources_are_rejected(client):
+    token = login_admin(client)
+    for source_type in ("SIMULATED", "LIVE_CAPTURE"):
+        response = client.post(
+            "/api/traffic/observations",
+            headers={"X-CSRF-Token": token},
+            json={"source_type": source_type},
+        )
+        assert response.status_code == 400
+
+
 def test_isolation_forest_can_train_persist_and_predict(client):
     token = login_admin(client)
     for index in range(20):
@@ -97,7 +108,7 @@ def test_isolation_forest_can_train_persist_and_predict(client):
             "/api/traffic/observations",
             headers={"X-CSRF-Token": token},
             json={
-                "source_type": "SIMULATED",
+                "source_type": "APPLICATION_LOG",
                 "source_address": f"h{index % 2}",
                 "destination_address": "h2",
                 "protocol": "TCP",

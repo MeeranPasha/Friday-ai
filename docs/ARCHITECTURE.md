@@ -26,6 +26,7 @@ SQLAlchemy persistence
       +--> Traffic observation models
       +--> Preprocessing and Isolation Forest
       +--> Decision records and alerts
+          +--> Packet Tracer integration adapter
 ```
 
 ## Network workflow
@@ -75,6 +76,22 @@ prediction + DecisionRecord + Alert
 - `NetworkEngine` is rebuilt from persisted device/link state.
 - React components refresh from Flask and reconcile on Socket.IO events.
 - `ML status` and evaluation pages read persisted model metadata and evaluation rows.
+
+## Cisco Packet Tracer integration boundary
+
+Cisco Packet Tracer may provide topology and operator-confirmed simulation
+observations. FRIDAY AI uses a modular adapter that:
+
+1. Launches a discovered/local Packet Tracer executable where permitted.
+2. Accepts only a structured FRIDAY JSON topology exchange.
+3. Normalizes devices and links into SQLAlchemy records.
+4. Rebuilds the internal NetworkX graph from that same persisted topology.
+5. Processes disconnect/restore/status observations through the shared incident
+   and recovery services.
+
+The adapter intentionally does not parse `.pkt` binary files or claim an
+undocumented REST/Python API. Physical configuration and direct Packet Tracer
+control are not implemented.
 
 ## Simulation boundary
 

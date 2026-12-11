@@ -196,23 +196,29 @@ def _dashboard_metrics():
             AnomalyPrediction.classification == "ANOMALOUS"
         )
     ) or 0
-    resolved_incidents = sum(
-        status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
-        for status, _, _ in incidents
-    )
+    successful_recoveries = db.session.scalar(
+        select(func.count(func.distinct(RecoveryVerification.incident_id)))
+        .join(Incident, Incident.id == RecoveryVerification.incident_id)
+        .where(
+            RecoveryVerification.successful.is_(True),
+            Incident.status.in_(("RECOVERY_VERIFIED", "INCIDENT_CLOSED")),
+        )
+    ) or 0
 
     def average(values):
         measured = [value for value in values if value is not None]
         return round(sum(measured) / len(measured), 3) if measured else None
 
-    completed_recoveries = sum(
-        status in ("RECOVERY_VERIFIED", "RECOVERY_FAILED", "INCIDENT_CLOSED")
-        for status, _, _ in incidents
-    )
-    successful_recoveries = sum(
-        status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
-        for status, _, _ in incidents
-    )
+    failed_recoveries = sum(status == "RECOVERY_FAILED" for status, _, _ in incidents)
+    completed_recoveries = successful_recoveries + failed_recoveries
+    packet_event_count = db.session.scalar(
+        select(func.count(TrafficObservation.id)).where(
+            or_(
+                TrafficObservation.packets_sent.is_not(None),
+                TrafficObservation.packets_received.is_not(None),
+            )
+        )
+    ) or 0
     return {
         "total_devices": len(devices),
         "online_devices": sum(status not in FAILED_COMPONENT_STATES for status in devices),
@@ -227,15 +233,15 @@ def _dashboard_metrics():
             for status, administrative_state in links
         ),
         "active_incidents": sum(status in ACTIVE_INCIDENT_STATES for status, _, _ in incidents),
-        "successful_recoveries": resolved_incidents,
-        "failed_recoveries": sum(status == "RECOVERY_FAILED" for status, _, _ in incidents),
+        "successful_recoveries": successful_recoveries,
+        "failed_recoveries": failed_recoveries,
         "average_recovery_ms": average(
             duration for status, _, duration in incidents if status == "RECOVERY_VERIFIED"
         ),
         "mttd_ms": average(detection for _, detection, _ in incidents),
         "mttr_ms": average(
             duration for status, _, duration in incidents
-            if status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED")
+            if status == "RECOVERY_VERIFIED"
         ),
         "recovery_success_rate": (
             round(successful_recoveries / completed_recoveries * 100, 2)
@@ -243,6 +249,7 @@ def _dashboard_metrics():
             else None
         ),
         "open_alerts": open_alerts,
+        "packet_event_count": packet_event_count,
         "traffic_observation_count": traffic_observation_count,
         "detected_anomalies": anomaly_count,
     }
@@ -286,7 +293,7 @@ def create_traffic_observation():
     if not isinstance(payload, dict):
         return jsonify({"error": "A JSON object is required"}), 400
     source_type = str(payload.get("source_type", "")).strip().upper()
-    if source_type not in ("SIMULATED", "CSV_DATASET", "LIVE_CAPTURE", "APPLICATION_LOG"):
+    if source_type not in ("CSV_DATASET", "APPLICATION_LOG"):
         return jsonify({"error": "Unsupported observation source type"}), 400
 
     integer_fields = ("source_port", "destination_port", "total_forward_packets",
@@ -747,6 +754,18 @@ def monitoring_status():
     return jsonify({"monitoring": service.status()})
 
 
+@api_bp.get("/monitoring/observations")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def monitoring_observations():
+    limit = min(500, max(1, int(request.args.get("limit", "100"))))
+    observations = db.session.scalars(
+        select(MonitoringObservation)
+        .order_by(MonitoringObservation.observed_at.desc())
+        .limit(limit)
+    ).all()
+    return jsonify({"observations": [item.to_dict() for item in observations]})
+
+
 @api_bp.post("/monitoring/start")
 @roles_required("ADMINISTRATOR")
 def monitoring_start():
@@ -772,6 +791,243 @@ def monitoring_check():
     service = current_app.extensions["friday_monitoring"]
     observations = service.check_once()
     return jsonify({"observations": observations}), 200
+
+
+@api_bp.get("/integrations/packet-tracer/status")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def packet_tracer_status():
+    from .integrations.packet_tracer import PacketTracerAdapter
+    status = PacketTracerAdapter().status()
+    status["network_mode"] = current_app.extensions["friday_network_mode"]
+    status["topology_source"] = (
+        "CISCO_PACKET_TRACER"
+        if current_app.extensions["friday_network_mode"] == "PACKET_TRACER"
+        else "NETWORKX_SIMULATION"
+    )
+    return jsonify({"packet_tracer": status}), 200
+
+
+@api_bp.post("/integrations/packet_tracer/launch")
+@roles_required("ADMINISTRATOR")
+def packet_tracer_launch():
+    from .integrations.packet_tracer import PacketTracerAdapter
+    payload = request.get_json(silent=True) or {}
+    pkt_path = payload.get("pkt_path") if isinstance(payload, dict) else None
+    result = PacketTracerAdapter().launch(pkt_path)
+    if not result["launched"]:
+        return jsonify({"error": result["error"], "packet_tracer": PacketTracerAdapter().status()}), 404
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="LAUNCH_PACKET_TRACER",
+        target_type="EXTERNAL_INTEGRATION",
+        target_id="CISCO_PACKET_TRACER",
+        details=f"Launched Packet Tracer{(' with ' + pkt_path) if pkt_path else ''}",
+    ))
+    db.session.commit()
+    return jsonify({"packet_tracer": result}), 200
+
+
+@api_bp.post("/integrations/packet-tracer/import")
+@roles_required("ADMINISTRATOR")
+def packet_tracer_import():
+    from werkzeug.exceptions import BadRequest
+    from .integrations.packet_tracer import PacketTracerAdapter
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        uploaded = request.files.get("topology")
+        if uploaded is None:
+            return jsonify({"error": "A topology JSON object or topology file is required"}), 400
+        filename = (uploaded.filename or "").lower()
+        if not filename.endswith(".json"):
+            return jsonify({"error": "Packet Tracer topology exchange files must use .json"}), 400
+        try:
+            import json
+            payload = json.loads(uploaded.read().decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return jsonify({"error": "The topology file contains invalid UTF-8 JSON"}), 400
+        except BadRequest:
+            return jsonify({"error": "The topology file could not be read"}), 400
+
+    adapter = PacketTracerAdapter()
+    try:
+        topology = adapter.normalize(payload)
+    except (ValueError, TypeError) as error:
+        return jsonify({"error": str(error)}), 400
+
+    db.session.execute(delete(NetworkLink))
+    db.session.execute(delete(NetworkDevice))
+    db.session.flush()
+
+    devices = [
+        NetworkDevice(
+            device_id=item["device_id"],
+            name=item["name"],
+            device_type=item["device_type"],
+            ip_address=item["ip_address"],
+            location=item["location"],
+            status=item["status"],
+            position_x=item["position_x"],
+            position_y=item["position_y"],
+            properties=item["properties"],
+        )
+        for item in topology["devices"]
+    ]
+    db.session.add_all(devices)
+    db.session.flush()
+    db.session.add_all([
+        NetworkLink(
+            source_id=item["source_id"],
+            target_id=item["target_id"],
+            weight=item["weight"],
+            status=item["status"],
+            connection_type=item["connection_type"],
+            source_interface=item["source_interface"],
+            target_interface=item["target_interface"],
+            bandwidth=item["bandwidth"],
+            latency_ms=item["latency_ms"],
+            packet_loss=item["packet_loss"],
+            administrative_state=item["administrative_state"],
+        )
+        for item in topology["links"]
+    ])
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="IMPORT_PACKET_TRACER_TOPOLOGY",
+        target_type="NETWORK_TOPOLOGY",
+        target_id="CISCO_PACKET_TRACER",
+        details=(
+            f"Imported {len(devices)} Packet Tracer devices and "
+            f"{len(topology['links'])} connections"
+        ),
+    ))
+    db.session.commit()
+    current_app.extensions["friday_network_mode"] = "PACKET_TRACER"
+    current_app.extensions["friday_active_route"] = None
+    _network_engine().refresh()
+    emit_network_event(
+        "packet_tracer.topology.imported",
+        "NETWORK_TOPOLOGY",
+        "CISCO_PACKET_TRACER",
+        details={
+            "source": "CISCO_PACKET_TRACER",
+            "device_count": len(devices),
+            "link_count": len(topology["links"]),
+        },
+    )
+    return jsonify({
+        "topology": {
+            "mode": "PACKET_TRACER",
+            "device_count": len(devices),
+            "link_count": len(topology["links"]),
+            "source": "CISCO_PACKET_TRACER",
+        }
+    }), 201
+
+
+@api_bp.post("/integrations/packet_tracer/events")
+@roles_required("ADMINISTRATOR")
+def packet_tracer_event():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+    component_type = str(payload.get("component_type", "")).strip().upper()
+    component_id = str(payload.get("component_id", "")).strip()
+    action = str(payload.get("action", "")).strip().upper()
+    if component_type not in ("DEVICE", "LINK"):
+        return jsonify({"error": "component_type must be DEVICE or LINK"}), 400
+    if not component_id:
+        return jsonify({"error": "component_id is required"}), 400
+    if action not in ("DISCONNECT", "RESTORE", "STATUS_UPDATE"):
+        return jsonify({"error": "action must be DISCONNECT, RESTORE, or STATUS_UPDATE"}), 400
+
+    if component_type == "DEVICE":
+        device = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == component_id)
+        )
+        if device is None:
+            return jsonify({"error": "Packet Tracer device not found"}), 404
+        if action == "DISCONNECT":
+            device.status = "FAILURE_CONFIRMED"
+        elif action == "RESTORE":
+            device.status = "HEALTHY"
+        else:
+            status = str(payload.get("status", "")).strip().upper()
+            if status not in ("HEALTHY", "DEGRADED", "FAILURE_CONFIRMED", "UNRESOLVED"):
+                return jsonify({"error": "Unsupported component status"}), 400
+            device.status = status
+        event_component_id = component_id
+        event_link_id = None
+    else:
+        link = None
+        if payload.get("link_id") is not None:
+            link = db.session.get(NetworkLink, payload["link_id"])
+        if link is None:
+            source, separator, target = component_id.partition("-")
+            if separator:
+                link = db.session.scalar(
+                    select(NetworkLink).where(
+                        or_(
+                            (NetworkLink.source_id == source) & (NetworkLink.target_id == target),
+                            (NetworkLink.source_id == target) & (NetworkLink.target_id == source),
+                        )
+                    )
+                )
+        if link is None:
+            return jsonify({"error": "Packet Tracer link not found"}), 404
+        if action == "DISCONNECT":
+            link.status = "FAILURE_CONFIRMED"
+        elif action == "RESTORE":
+            link.status = "HEALTHY"
+        else:
+            status = str(payload.get("status", "")).strip().upper()
+            if status not in ("HEALTHY", "DEGRADED", "FAILURE_CONFIRMED", "UNRESOLVED"):
+                return jsonify({"error": "Unsupported component status"}), 400
+            link.status = status
+        event_component_id = f"{link.source_id}-{link.target_id}"
+        event_link_id = link.id
+
+    db.session.commit()
+    _network_engine().refresh()
+    current_app.extensions["friday_network_mode"] = "PACKET_TRACER"
+
+    service = current_app.extensions["friday_monitoring"]
+    if action == "DISCONNECT":
+        endpoints = None
+        if component_type == "LINK":
+            endpoints = (link.source_id, link.target_id)
+        service._first_failure_observed[(component_type, event_component_id)] = (
+            utcnow(),
+            time.perf_counter_ns(),
+        )
+        service._record_confirmed_failure(component_type, event_component_id, endpoints)
+    elif action == "RESTORE":
+        if component_type == "LINK":
+            db.session.commit()
+            restore_topology_link.__wrapped__(event_link_id)
+
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="PACKET_TRACER_EVENT",
+        target_type=component_type,
+        target_id=event_component_id,
+        details=f"Received {action} observation from Cisco Packet Tracer",
+    ))
+    db.session.commit()
+    emit_network_event(
+        "packet_tracer.event.received",
+        component_type,
+        event_component_id,
+        details={"source": "CISCO_PACKET_TRACER", "action": action},
+    )
+    return jsonify({
+        "event": {
+            "source": "CISCO_PACKET_TRACER",
+            "component_type": component_type,
+            "component_id": event_component_id,
+            "action": action,
+        }
+    }), 200
 
 
 @api_bp.post("/simulation/failure")
@@ -1441,7 +1697,7 @@ def get_topology():
 
     return jsonify(
         {
-            "mode": "SIMULATION",
+            "mode": current_app.extensions["friday_network_mode"],
             "devices": [device.to_dict() for device in devices],
             "links": [link.to_dict() for link in links],
             "primary_route": primary["path"] if primary["available"] else None,
@@ -1723,6 +1979,7 @@ def reset_topology():
     db.session.commit()
     _network_engine().refresh()
     current_app.extensions["friday_active_route"] = None
+    current_app.extensions["friday_network_mode"] = "SIMULATION"
     return jsonify({"reset": True, "devices": 0, "links": 0}), 200
 
 
@@ -2032,6 +2289,7 @@ def load_topology_snapshot(snapshot_id):
     engine = _network_engine()
     engine.refresh()
     active_route = _topology_route(engine)
+    current_app.extensions["friday_network_mode"] = "SIMULATION"
     current_app.extensions["friday_active_route"] = (
         active_route["path"] if active_route["available"] else None
     )

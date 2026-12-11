@@ -36,11 +36,16 @@ Implemented:
 - Isolation Forest training, persisted model artifacts, predictions, and evaluations
 - Persisted ML decisions and deduplicated anomaly alerts
 - ML and network-performance dashboard sections
+- Premium JARVIS-inspired login and command-center interface
+- Structured Cisco Packet Tracer topology import and operator-assisted launch
+- Packet Tracer status/event adapter with the shared NetworkX recovery pipeline
 
 Not implemented:
 
 - Physical SNMP, NETCONF, RESTCONF, or SSH operations
 - Authorized live packet capture or flow-export integration
+- Direct Cisco Packet Tracer `.pkt` binary parsing
+- Undocumented or unverified Cisco Packet Tracer REST/Python control
 - Email-based password reset delivery
 - Browser notification permission integration
 - A production reverse-proxy deployment configuration
@@ -110,13 +115,50 @@ python -m flask --app app create-admin
 The CLI prompts for a username, email and password. This is the account used to
 demonstrate administrator topology, monitoring, ML training and settings.
 
+## Cisco Packet Tracer integration
+
+The application does not claim direct control of Cisco Packet Tracer without a
+verified supported interface. The current adapter provides:
+
+- Detection and launch assistance for a Windows Packet Tracer executable.
+- Operator-assisted opening of an optional local `.pkt` file.
+- Administrator import of a structured `.json` topology exchange containing
+  `devices`/`nodes` and `links`/`connections`.
+- Normalization of imported devices and links into the existing SQLAlchemy
+  topology and NetworkX graph.
+- Manual disconnect, restore, and status-update observations from the operator.
+- Shared incident, route-calculation, and connectivity-verification services.
+
+The Packet Tracer adapter is honest about unsupported operations:
+
+- It does not parse proprietary `.pkt` binary files.
+- It does not invent or depend on an undocumented general-purpose Packet
+  Tracer REST/Python API.
+- It does not claim that a launch or route calculation reconfigured a real
+  Packet Tracer device.
+- Direct failure injection requires a future verified Packet Tracer bridge or
+  an operator-assisted workflow. Manual observations are processed through the
+  same backend incident and recovery engine.
+
+Set `FRIDAY_PACKET_TRACER_EXECUTABLE` to an explicit executable path when
+auto-detection cannot find Packet Tracer. No executable path or credential is
+stored in the database or frontend.
+
 ## Traffic and ML workflow
 
-The system persists network observations through `POST /api/traffic/observations`.
-Supported source types are `SIMULATED`, `CSV_DATASET`, `LIVE_CAPTURE`, and
-`APPLICATION_LOG`. The current application does not start live packet capture;
-`LIVE_CAPTURE` is a documented future source, and simulation observations are
-always labelled `SIMULATED`.
+The system accepts structured traffic observations through
+`POST /api/traffic/observations` with the `CSV_DATASET` or `APPLICATION_LOG`
+source label. The label is supplied by the caller and is not independent proof
+of provenance. Simulated traffic and `LIVE_CAPTURE` records are rejected:
+neither represents an available packet source. The monitoring worker records
+NetworkX component health only; it does not manufacture packet or traffic
+records. Live packet capture and Cisco Packet Tracer import are not implemented.
+Packet/traffic records should appear only when actual records are imported or
+submitted by a supported source, with their source label visible.
+
+The current topology is the NetworkX simulation and remains separate from any
+future Packet Tracer importer. No Packet Tracer devices or events are seeded or
+created automatically.
 
 An administrator can train an Isolation Forest model from at least 20 persisted
 traffic observations:
@@ -187,6 +229,11 @@ npm audit
 - `GET /api/analytics/trends`
 - `GET /api/reports/incidents.csv`
 - `GET/POST /api/monitoring/status|start|stop|check`
+- `GET /api/monitoring/observations`
+- `GET /api/integrations/packet-tracer/status`
+- `POST /api/integrations/packet_tracer/launch`
+- `POST /api/integrations/packet-tracer/import`
+- `POST /api/integrations/packet_tracer/events`
 - `GET /api/ml/datasets/cic-ids2017`
 - `POST /api/ml/train/cic-ids2017`
 

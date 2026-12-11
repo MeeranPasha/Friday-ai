@@ -51,6 +51,7 @@ export default function DashboardShell({ role }) {
   const pageTitle = {
     overview: isAdmin ? "Command Centre" : "SOC Overview",
     topology: "Network Topology",
+    packetTracer: "Cisco Packet Tracer",
     devices: "Device Management",
     monitoring: "Monitoring",
     alerts: "Alerts",
@@ -64,9 +65,10 @@ export default function DashboardShell({ role }) {
 
   const refreshData = useCallback(async () => {
     const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
-    const [dashboardData, monitoringData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData] = await Promise.all([
+    const [dashboardData, monitoringData, monitoringObservationData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData] = await Promise.all([
       requestJson(dashboardUrl),
       requestJson("/api/monitoring/status"),
+      requestJson("/api/monitoring/observations?limit=100"),
       requestJson("/api/alerts"),
       requestJson("/api/incidents"),
       requestJson("/api/topology"),
@@ -84,6 +86,7 @@ export default function DashboardShell({ role }) {
     };
     setDashboard(currentDashboard);
     setMonitoring(monitoringData.monitoring);
+    setMonitoringObservations(monitoringObservationData.observations || []);
     setAlerts(alertData.alerts || []);
     setIncidents(incidentData.incidents || []);
     setTopology(topologyData);
@@ -273,9 +276,15 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  async function refreshPacketTracer() {
+    const data = await requestJson("/api/integrations/packet-tracer/status");
+    return data.packet_tracer;
+  }
+
   const navItems = [
     { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
     { label: "Network Topology", path: "topology" },
+    { label: "Cisco Packet Tracer", path: "packet-tracer" },
     { label: "Devices", path: "devices" },
     { label: "Monitoring", path: "monitoring" },
     { label: "Alerts", path: "alerts" },
@@ -291,13 +300,26 @@ export default function DashboardShell({ role }) {
     <TopologyWorkspace isAdmin={isAdmin} />
   ) : activeSection === "analytics" ? (
     <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
+  ) : activeSection === "packet-tracer" ? (
+    <PacketTracerView
+      isAdmin={isAdmin}
+      csrfToken={csrfToken}
+      busy={busy}
+      onBusyChange={setBusy}
+      onNotice={setNotice}
+      onError={setPageError}
+      refreshData={refreshData}
+      refreshStatus={refreshPacketTracer}
+    />
   ) : activeSection === "ml" ? (
     <MLAnalyticsView
       mlStatus={mlStatus}
+      dataLoaded={Boolean(dashboard)}
       mlEvaluations={mlEvaluations}
       mlPredictions={mlPredictions}
       trafficObservations={trafficObservations}
       networkMetrics={networkMetrics}
+      dataUnavailable={Boolean(pageError)}
       isAdmin={isAdmin}
       busy={busy}
       onTrainCIC={trainCICModel}
@@ -310,13 +332,15 @@ export default function DashboardShell({ role }) {
       observations={monitoringObservations}
       busy={busy}
       onAction={monitoringAction}
+      dataLoaded={Boolean(dashboard)}
+      dataUnavailable={Boolean(pageError)}
     />
   ) : activeSection === "alerts" ? (
-    <AlertsView alerts={alerts} busy={busy} onAction={alertAction} />
+    <AlertsView alerts={alerts} busy={busy} onAction={alertAction} dataLoaded={Boolean(dashboard)} dataUnavailable={Boolean(pageError)} />
   ) : activeSection === "incidents" ? (
-    <IncidentsView incidents={incidents} busy={busy} onAction={incidentAction} />
+    <IncidentsView incidents={incidents} busy={busy} onAction={incidentAction} dataLoaded={Boolean(dashboard)} dataUnavailable={Boolean(pageError)} />
   ) : activeSection === "recovery" ? (
-    <RecoveryView incidents={incidents} metrics={recoveryMetrics} />
+    <RecoveryView incidents={incidents} metrics={recoveryMetrics} dataLoaded={Boolean(dashboard)} dataUnavailable={Boolean(pageError)} />
   ) : activeSection === "reports" ? (
     <ReportsView />
   ) : activeSection === "settings" && isAdmin ? (
@@ -366,8 +390,13 @@ function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onM
       ["Online devices", metrics?.online_devices],
       ["Offline devices", metrics?.offline_devices],
       ["Active links", metrics?.active_links],
+      ["Failed connections", metrics?.failed_links],
       ["Active incidents", metrics?.active_incidents],
+      ["Open alerts", metrics?.open_alerts],
+      ["Detected anomalies", metrics?.detected_anomalies],
       ["Successful recoveries", metrics?.successful_recoveries],
+      ["Packet events", metrics?.packet_event_count],
+      ["Network traffic records", metrics?.traffic_observation_count],
       ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
       ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
     ]
@@ -412,14 +441,14 @@ function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onM
               <NavLink to={`${isAdmin ? "/admin" : "/analyst"}/topology`}>Open topology workspace</NavLink>
             </div>
           ) : (
-            <EmptyState title="No topology devices" detail="Add devices to create a network map." />
+            <EmptyState title="No network topology created yet. Add devices and connections to begin." />
           )}
         </article>
         <article className="command-panel activity-panel">
           <header><div><p>Recorded application events</p><h2>Alerts</h2></div></header>
           <div className="activity-empty">
             {activity.length === 0 ? (
-              <EmptyState title="No recorded alerts" detail="Alerts appear only after a real application event." />
+                <EmptyState title="No alerts recorded." detail="Alerts appear only after a real application event." />
             ) : activity.slice(0, 6).map((alert) => (
               <div className="record-row" key={alert.id}>
                 <strong>{alert.title}</strong>
@@ -435,7 +464,7 @@ function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onM
             id: incident.id,
             title: incident.category,
             detail: `${incident.status} / ${incident.affected_component_id}`,
-          }))} empty="No confirmed incidents." />
+          }))} empty="No network incidents recorded." />
           <RecordPanel title="Verified recoveries" kicker="Recovery history" records={incidents
             .filter((incident) => incident.status === "RECOVERY_VERIFIED")
             .slice(0, 6)
@@ -481,7 +510,7 @@ function MonitoringControls({ monitoring, busy, onAction, isAdmin = true }) {
   );
 }
 
-function MonitoringView({ isAdmin, system, monitoring, observations, busy, onAction }) {
+function MonitoringView({ isAdmin, system, monitoring, observations, busy, onAction, dataLoaded, dataUnavailable }) {
   return (
     <section className="dashboard-page">
       <SystemStatus system={system} monitoring={monitoring} isAdmin={isAdmin} />
@@ -495,13 +524,15 @@ function MonitoringView({ isAdmin, system, monitoring, observations, busy, onAct
           title: `${observation.component_type} · ${observation.component_id}`,
           detail: `${observation.status} · ${observation.observed_at}`,
         }))}
-        empty="Run a health check to record component observations."
+        empty="No monitoring observations recorded."
+        loading={!dataLoaded}
+        unavailable={dataUnavailable}
       />
     </section>
   );
 }
 
-function AlertsView({ alerts, busy, onAction }) {
+function AlertsView({ alerts, busy, onAction, dataLoaded, dataUnavailable }) {
   return (
     <RecordPanel
       title="Alert queue"
@@ -517,14 +548,16 @@ function AlertsView({ alerts, busy, onAction }) {
             ? [{ label: "Resolve", action: "resolve" }]
             : [],
       }))}
-      empty="No alerts have been recorded."
+      empty="No alerts recorded."
       busy={busy}
       onAction={onAction}
+      loading={!dataLoaded}
+      unavailable={dataUnavailable}
     />
   );
 }
 
-function IncidentsView({ incidents, busy, onAction }) {
+function IncidentsView({ incidents, busy, onAction, dataLoaded, dataUnavailable }) {
   return (
     <RecordPanel
       title="Incident investigation"
@@ -545,14 +578,16 @@ function IncidentsView({ incidents, busy, onAction }) {
             : []),
         ],
       }))}
-      empty="No incidents have been recorded."
+      empty="No network incidents recorded."
       busy={busy}
       onAction={onAction}
+      loading={!dataLoaded}
+      unavailable={dataUnavailable}
     />
   );
 }
 
-function RecoveryView({ incidents, metrics }) {
+function RecoveryView({ incidents, metrics, dataLoaded, dataUnavailable }) {
   return (
     <section className="dashboard-page">
       <div className="metric-grid soc-grid">
@@ -575,6 +610,8 @@ function RecoveryView({ incidents, metrics }) {
           description: incident.backup_route ? `Alternate route: ${incident.backup_route.join(" → ")}` : "No alternate route was recorded.",
         }))}
         empty="No recovery events have been recorded."
+        loading={!dataLoaded}
+        unavailable={dataUnavailable}
       />
     </section>
   );
@@ -632,8 +669,203 @@ function AnalyticsBars({ entries, value, renderValue, empty }) {
   );
 }
 
-function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObservations, networkMetrics, isAdmin, busy, onTrainCIC }) {
+function PacketTracerView({ isAdmin, csrfToken, busy, onBusyChange, onNotice, onError, refreshData, refreshStatus }) {
+  const [status, setStatus] = useState(null);
+  const [topologyText, setTopologyText] = useState("");
+  const [pktPath, setPktPath] = useState("");
+  const [eventForm, setEventForm] = useState({
+    component_type: "LINK",
+    component_id: "",
+    link_id: "",
+    action: "DISCONNECT",
+    status: "HEALTHY",
+  });
+
+  useEffect(() => {
+    let active = true;
+    refreshStatus()
+      .then((value) => { if (active) setStatus(value); })
+      .catch((error) => { if (active) onError(error.message); });
+    return () => { active = false; };
+  }, []);
+
+  async function launchPacketTracer() {
+    onBusyChange(true);
+    onError("");
+    onNotice("");
+    try {
+      const result = await requestJson("/api/integrations/packet_tracer/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify({ pkt_path: pktPath || null }),
+      });
+      onNotice(result.packet_tracer.pkt_path
+        ? "Cisco Packet Tracer launched with the selected .pkt file."
+        : "Cisco Packet Tracer launched.");
+      setStatus(await refreshStatus());
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      onBusyChange(false);
+    }
+  }
+
+  async function importTopology() {
+    onBusyChange(true);
+    onError("");
+    onNotice("");
+    try {
+      let payload;
+      try {
+        payload = JSON.parse(topologyText);
+      } catch {
+        throw new Error("Topology JSON is invalid.");
+      }
+      const result = await requestJson("/api/integrations/packet-tracer/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify(payload),
+      });
+      onNotice(`Imported ${result.topology.device_count} devices and ${result.topology.link_count} Packet Tracer connections.`);
+      setStatus(await refreshStatus());
+      await refreshData();
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      onBusyChange(false);
+    }
+  }
+
+  async function submitEvent(event) {
+    event.preventDefault();
+    onBusyChange(true);
+    onError("");
+    onNotice("");
+    try {
+      const payload = {
+        component_type: eventForm.component_type,
+        component_id: eventForm.component_id,
+        action: eventForm.action,
+      };
+      if (eventForm.link_id) payload.link_id = Number(eventForm.link_id);
+      if (eventForm.action === "STATUS_UPDATE") payload.status = eventForm.status;
+      await requestJson("/api/integrations/packet_tracer/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify(payload),
+      });
+      onNotice("Packet Tracer observation received and processed.");
+      await refreshData();
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      onBusyChange(false);
+    }
+  }
+
+  async function loadTopologyFile(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      onError("Choose a structured .json topology exchange file.");
+      event.target.value = "";
+      return;
+    }
+    try {
+      setTopologyText(await file.text());
+      onError("");
+    } catch {
+      onError("The topology file could not be read.");
+    }
+  }
+
+  return (
+    <section className="packet-tracer-workspace">
+      <header className="packet-tracer-header">
+        <div><p className="dashboard-kicker">EXTERNAL NETWORK SIMULATION</p><h2>Cisco Packet Tracer Integration</h2></div>
+        <span className={`integration-status ${status?.network_mode === "PACKET_TRACER" ? "active" : ""}`}>
+          {status?.network_mode === "PACKET_TRACER" ? "PACKET TRACER TOPOLOGY ACTIVE" : "NETWORKX MODE"}
+        </span>
+      </header>
+      <div className="packet-tracer-grid">
+        <article className="command-panel">
+          <header><div><p>Integration capability</p><h2>Adapter status</h2></div></header>
+          {status ? (
+            <dl>
+              <div><dt>Packet Tracer executable</dt><dd>{status.executable_found ? "FOUND" : "NOT FOUND"}</dd></div>
+              <div><dt>Topology import</dt><dd>STRUCTURED JSON</dd></div>
+              <div><dt>Direct .pkt parsing</dt><dd>NOT AVAILABLE</dd></div>
+              <div><dt>Direct Packet Tracer API</dt><dd>NOT AVAILABLE</dd></div>
+              <div><dt>Manual observations</dt><dd>SUPPORTED</dd></div>
+              <div><dt>Internal graph</dt><dd>NETWORKX</dd></div>
+            </dl>
+          ) : <p>Loading integration status…</p>}
+          <p className="integration-note">Packet Tracer is the external topology authority. FRIDAY AI does not claim direct control when no supported API or verified exchange is available.</p>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Operator-assisted workflow</p><h2>Launch and import</h2></div></header>
+          {isAdmin ? (
+            <div className="packet-tracer-form">
+              <label htmlFor="pkt-path">Optional local .pkt path</label>
+              <input id="pkt-path" value={pktPath} onChange={(event) => setPktPath(event.target.value)} placeholder="C:\\Users\\...\\topology.pkt" />
+              <button type="button" disabled={busy} onClick={launchPacketTracer}>Launch Packet Tracer</button>
+              <label htmlFor="packet-tracer-json-file">Structured topology JSON file</label>
+              <input id="packet-tracer-json-file" type="file" accept=".json,application/json" onChange={loadTopologyFile} />
+              <label htmlFor="packet-tracer-json">Topology JSON</label>
+              <textarea id="packet-tracer-json" rows="10" value={topologyText} onChange={(event) => setTopologyText(event.target.value)} placeholder={'{"devices":[...],"links":[...]}'} />
+              <button type="button" disabled={busy || !topologyText.trim()} onClick={importTopology}>Import topology and replace current graph</button>
+            </div>
+          ) : <p>Topology import and application launch require administrator authorization.</p>}
+        </article>
+        <article className="command-panel">
+          <header><div><p>Shared failure pipeline</p><h2>Manual Packet Tracer event</h2></div></header>
+          {isAdmin ? (
+            <form className="packet-tracer-form" onSubmit={submitEvent}>
+              <label htmlFor="packet-component-type">Component type</label>
+              <select id="packet-component-type" value={eventForm.component_type} onChange={(event) => setEventForm({ ...eventForm, component_type: event.target.value })}>
+                <option value="LINK">Link</option><option value="DEVICE">Device</option>
+              </select>
+              <label htmlFor="packet-component-id">Component ID</label>
+              <input id="packet-component-id" value={eventForm.component_id} onChange={(event) => setEventForm({ ...eventForm, component_id: event.target.value })} placeholder={eventForm.component_type === "LINK" ? "source-target" : "device-id"} required />
+              {eventForm.component_type === "LINK" && (
+                <>
+                  <label htmlFor="packet-link-id">Database link ID (optional)</label>
+                  <input id="packet-link-id" type="number" min="1" value={eventForm.link_id} onChange={(event) => setEventForm({ ...eventForm, link_id: event.target.value })} />
+                </>
+              )}
+              <label htmlFor="packet-event-action">Observed action</label>
+              <select id="packet-event-action" value={eventForm.action} onChange={(event) => setEventForm({ ...eventForm, action: event.target.value })}>
+                <option value="DISCONNECT">Disconnect / failure observed</option>
+                <option value="RESTORE">Restore / operational observed</option>
+                <option value="STATUS_UPDATE">Status update</option>
+              </select>
+              {eventForm.action === "STATUS_UPDATE" && (
+                <>
+                  <label htmlFor="packet-event-status">Reported status</label>
+                  <select id="packet-event-status" value={eventForm.status} onChange={(event) => setEventForm({ ...eventForm, status: event.target.value })}>
+                    <option value="HEALTHY">Healthy</option><option value="DEGRADED">Degraded</option><option value="FAILURE_CONFIRMED">Failure confirmed</option><option value="UNRESOLVED">Unresolved</option>
+                  </select>
+                </>
+              )}
+              <button type="submit" disabled={busy || !eventForm.component_id.trim()}>Process observed event</button>
+            </form>
+          ) : <p>Manual Packet Tracer observations require administrator authorization.</p>}
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObservations, networkMetrics, isAdmin, busy, onTrainCIC, dataLoaded, dataUnavailable }) {
   const latest = mlStatus?.last_evaluation || mlEvaluations[0] || null;
+  const observationRecords = trafficObservations.map((observation) => ({
+    id: observation.id,
+    title: `${observation.source_type} observation`,
+    detail: `${observation.collection_status} · ${observation.observed_at}`,
+    description: observation.packets_sent != null || observation.packets_received != null
+      ? `${observation.packets_sent ?? "N/A"} packets sent · ${observation.packets_received ?? "N/A"} received`
+      : "Packet counts were not recorded for this observation.",
+  }));
   return (
     <section className="analytics-workspace">
       <header className="analytics-toolbar">
@@ -647,9 +879,9 @@ function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObserv
         <article className="command-panel">
           <header><div><p>Model status</p><h2>{mlStatus?.model_version || "MODEL NOT TRAINED"}</h2></div></header>
           <dl>
-            <div><dt>Observations</dt><dd>{trafficObservations.length}</dd></div>
-            <div><dt>Predictions</dt><dd>{mlPredictions.length}</dd></div>
-            <div><dt>Anomalies</dt><dd>{mlPredictions.filter((item) => item.classification === "ANOMALOUS").length}</dd></div>
+            <div><dt>Observations</dt><dd>{dataLoaded ? trafficObservations.length : "—"}</dd></div>
+            <div><dt>Predictions</dt><dd>{dataLoaded ? mlPredictions.length : "—"}</dd></div>
+            <div><dt>Anomalies</dt><dd>{dataLoaded ? mlPredictions.filter((item) => item.classification === "ANOMALOUS").length : "—"}</dd></div>
             <div><dt>Dataset</dt><dd>{mlStatus?.dataset_name || "Not trained"}</dd></div>
           <div><dt>Records processed</dt><dd>{mlStatus?.rows_processed ?? "INSUFFICIENT DATA"}</dd></div>
           <div><dt>Normal / attack</dt><dd>{mlStatus?.normal_records != null && mlStatus?.attack_records != null ? `${mlStatus.normal_records} / ${mlStatus.attack_records}` : "INSUFFICIENT DATA"}</dd></div>
@@ -683,6 +915,14 @@ function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObserv
           </dl>
         </article>
       </div>
+      <RecordPanel
+        title="Traffic observations"
+        kicker="Persisted source records"
+        records={observationRecords}
+        empty="No packet events available."
+        loading={!dataLoaded}
+        unavailable={dataUnavailable}
+      />
     </section>
   );
 }
@@ -726,12 +966,12 @@ function SettingsView({ system, monitoring, busy, onAutoResolveChange }) {
   );
 }
 
-function RecordPanel({ title, kicker, records, empty, busy, onAction }) {
+function RecordPanel({ title, kicker, records, empty, busy, onAction, loading = false, unavailable = false }) {
   return (
     <article className="command-panel record-panel">
       <header><div><p>{kicker}</p><h2>{title}</h2></div></header>
       <div className="record-list">
-        {records.length === 0 ? <EmptyState title={empty} /> : records.map((record) => (
+        {unavailable ? <EmptyState title="Data unavailable." /> : loading ? <EmptyState title="Loading persisted records…" /> : records.length === 0 ? <EmptyState title={empty} /> : records.map((record) => (
           <div className="record-item" key={record.id}>
             <div>
               <strong>{record.title}</strong>

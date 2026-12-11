@@ -6,8 +6,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from "
 /* =====================================================================
    FRIDAY AI — FAULT RECOVERY AND INTELLIGENT DEFENSE ASSISTANT
    JARVIS-style cyber defence command centre integrated into the authenticated
-   FRIDAY AI dashboard. Topology, metrics, and alerts are supplied by Flask;
-   traffic, protocol, and threat-intelligence visualizations remain demo data.
+   FRIDAY AI dashboard. Operational data is supplied by Flask.
    ===================================================================== */
 
 /* ============================ CONSTANTS ============================ */
@@ -79,6 +78,7 @@ function formatMetric(value) {
 const SIDE_ITEMS = [
   { k: "command", label: "Command Centre", icon: "command", section: "overview" },
   { k: "topology", label: "Network Topology", icon: "topology", section: "topology" },
+  { k: "packet", label: "Cisco Packet Tracer", icon: "topology", section: "packet-tracer" },
   { k: "monitor", label: "Monitoring", icon: "monitor", section: "monitoring" },
   { k: "sim", label: "Failure Simulation", icon: "sim", section: "topology" },
   { k: "recovery", label: "Recovery Management", icon: "recovery", section: "recovery" },
@@ -323,7 +323,7 @@ function Header({ active, onNav, onMenu, alerts, unread, onRead, onOpenAlert, us
           </button>
           {open && (
             <div className="panel notif">
-              <header className="pt"><h2>NOTIFICATIONS</h2><span className="sim-tag">SIMULATED</span></header>
+              <header className="pt"><h2>NOTIFICATIONS</h2><span className="sim-tag">PERSISTED</span></header>
               <ul>
                 {alerts.slice(0, 6).map((a) => (
                   <li key={a.id} onClick={() => { setOpen(false); onOpenAlert(a); }}>
@@ -407,7 +407,7 @@ function Sparkline({ data, color, sid }) {
   );
 }
 
-function MetricCard({ label, value, unit, lines, tone, spark, color, sid, delay, children, tag = "LIVE" }) {
+function MetricCard({ label, value, unit, lines, tone, spark, color, sid, delay, children, tag = "DATABASE" }) {
   return (
     <div className={`panel mc tone-${tone}`} style={{ animationDelay: `${delay}ms` }}>
       <div className="mc-top"><span className="mc-label">{label}</span><span className="sim-tag">{tag}</span></div>
@@ -437,19 +437,28 @@ const MetricsRow = memo(function MetricsRow({ metrics, loading }) {
       <MetricCard delay={80} tone="cyan" label="ACTIVE CONNECTIONS"
         value={loading ? "…" : metrics?.active_links ?? "—"} unit={metrics?.total_links == null ? "" : `/ ${metrics.total_links} links`}
         lines={<><span>Failed links <b className="dn">{metrics?.failed_links ?? "—"}</b></span><span>Persisted topology</span></>} />
+      <MetricCard delay={120} tone="cyan" label="FAILED CONNECTIONS"
+        value={loading ? "…" : metrics?.failed_links ?? "—"}
+        lines={<span>Unavailable persisted links</span>} />
       <MetricCard delay={160} tone="red" label="ACTIVE INCIDENTS"
         value={loading ? "…" : metrics?.active_incidents ?? "—"}
-        lines={<><span>Open alerts <b className="am">{metrics?.open_alerts ?? "—"}</b></span><span>Detected anomalies <b className="dn">{metrics?.detected_anomalies ?? 0}</b></span></>} />
+        lines={<><span>Open alerts <b className="am">{metrics?.open_alerts ?? "—"}</b></span><span>Detected anomalies <b className="dn">{metrics?.detected_anomalies ?? "—"}</b></span></>} />
+      <MetricCard delay={200} tone="cyan" label="PACKET EVENTS"
+        value={loading ? "…" : metrics?.packet_event_count ?? "—"}
+        lines={<span>Persisted observations with packet counts</span>} />
+      <MetricCard delay={220} tone="cyan" label="NETWORK TRAFFIC RECORDS"
+        value={loading ? "…" : metrics?.traffic_observation_count ?? "—"}
+        lines={<span>Persisted traffic observations</span>} />
       <MetricCard delay={240} tone="cyan" label="MEAN TIME TO DETECT"
         value={loading ? "…" : formatMetric(metrics?.mttd_ms)}
         lines={<span>From recorded incident timestamps</span>} />
       <MetricCard delay={320} tone="green" label="MEAN TIME TO RECOVER"
         value={loading ? "…" : formatMetric(metrics?.mttr_ms)}
         lines={<span>Verified recovery records only</span>} />
-      <MetricCard delay={400} tone="cyan" label="SUCCESSFUL RECOVERIES"
+      <MetricCard delay={440} tone="green" label="SUCCESSFUL RECOVERIES"
         value={loading ? "…" : metrics?.successful_recoveries ?? "—"}
         lines={<span>Verified incident recovery events</span>} />
-      <MetricCard delay={480} tone={healthTone} label="NETWORK HEALTH"
+      <MetricCard delay={520} tone={healthTone} label="NETWORK HEALTH"
         value={loading ? "…" : systemHealth}
         lines={<span>Authoritative backend connectivity and monitoring state</span>} />
     </section>
@@ -521,21 +530,20 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
   const tipRef = useRef(null);
-  const [traffic, setTraffic] = useState(true);
   const [orbit, setOrbit] = useState(true);
   const [backup, setBackup] = useState(true);
   const [hoverId, setHoverId] = useState(null);
 
   const cam = useRef({ yawBase: -0.4, pitch: 0.62, zoom: 1, tZoom: 1, panX: 0, panY: 0, tPanX: 0, tPanY: 0, phase: 0, baseZoom: 1, inited: false });
   const live = useRef({});
-  live.current = { selectedId, traffic, orbit, backup, mode, reduced };
+  live.current = { selectedId, orbit, backup, mode, reduced };
   const proj = useRef({});
   const hoverRef = useRef(null);
   const dirty = useRef(true);
   const pointers = useRef(new Map());
   const gesture = useRef(null);
 
-  useEffect(() => { dirty.current = true; }, [hoverId, selectedId, traffic, orbit, backup, mode, reduced]);
+  useEffect(() => { dirty.current = true; }, [hoverId, selectedId, orbit, backup, mode, reduced]);
   useEffect(() => { if (mode === "backup") setBackup(true); }, [mode]);
 
   /* ---------- render loop ---------- */
@@ -700,29 +708,6 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
           ctx.shadowBlur = 0;
         }
       });
-
-      /* data packets */
-      if (L.traffic && !rm) {
-        ctx.globalCompositeOperation = "lighter";
-        LK.forEach((l, li) => {
-          if (l.status === "down") return;
-          const n = l.status === "degraded" ? 2 : 3;
-          const sp = l.status === "degraded" ? 0.1 : l.status === "backup" ? 0.22 : 0.26;
-          const dir = li % 2 ? 1 : -1;
-          const dim = active && !(l.a === active || l.b === active);
-          const rgb = l.status === "degraded" ? "255,190,60" : l.status === "backup" ? "60,255,220" : "90,240,255";
-          for (let i = 0; i < n; i++) {
-            const u = (((time * sp * dir + i / n + li * 0.137) % 1) + 1) % 1;
-            for (let t = 0; t < 4; t++) {
-              const uu = (((u - dir * 0.014 * t) % 1) + 1) % 1;
-              const q = arcPt(l, uu), p = proj3(q[0], q[1], q[2]);
-              ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.8, (t === 0 ? 2.8 : 1.9 - t * 0.35) * p.s), 0, 6.2832);
-              ctx.fillStyle = `rgba(${rgb},${(1 - t * 0.25) * (dim ? 0.25 : 0.95)})`; ctx.fill();
-            }
-          }
-        });
-        ctx.globalCompositeOperation = "source-over";
-      }
 
       /* holographic rings around core */
       const ringDefs = [
@@ -902,9 +887,9 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
     <section id="sec-map" className="panel map-panel a-map">
       <header className="pt">
         <h2>3D FRIDAY NETWORK COMMAND MAP</h2>
-        <div className="pt-r"><span className="sim-tag">LIVE TOPOLOGY</span></div>
+        <div className="pt-r"><span className="sim-tag">PERSISTED TOPOLOGY</span></div>
       </header>
-      {NODES.length === 0 && <div className="note">No persisted devices are available. Add devices in Network Topology to populate this view.</div>}
+      {NODES.length === 0 && <div className="note">No network topology created yet. Add devices and connections to begin.</div>}
       <div className="map-wrap" ref={wrapRef}>
         <canvas
           ref={canvasRef}
@@ -921,7 +906,6 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
           <button className="cbtn" onClick={resetView} aria-label="Reset view" title="Reset view"><Ico n="reset" size={17} /></button>
           <button className="cbtn" onClick={fitView} aria-label="Fit topology" title="Fit topology"><Ico n="fit" size={17} /></button>
           <div className="cdiv" />
-          <button className={`cbtn${traffic ? " on" : ""}`} onClick={() => setTraffic((v) => !v)} aria-pressed={traffic} aria-label="Toggle traffic animation" title="Traffic animation"><Ico n="pulse" size={17} /></button>
           <button className={`cbtn${orbit ? " on" : ""}`} onClick={() => setOrbit((v) => !v)} aria-pressed={orbit} aria-label="Toggle auto-orbit" title="Auto-orbit"><Ico n="orbit" size={17} /></button>
           <button className={`cbtn${backup ? " on" : ""}`} onClick={() => setBackup((v) => !v)} aria-pressed={backup} aria-label="Toggle backup route highlight" title="Backup route highlight"><Ico n="route" size={17} /></button>
         </div>
@@ -1082,7 +1066,7 @@ const AlertsPanel = memo(function AlertsPanel({ alerts, onView }) {
   const arrow = (key) => (sort.key === key ? (sort.dir === "asc" ? " ▲" : " ▼") : "");
   const counts = useMemo(() => { const c = { ALL: alerts.length }; SEV_LIST.forEach((s) => { c[s] = alerts.filter((a) => a.sev === s).length; }); return c; }, [alerts]);
   return (
-    <Panel id="sec-alerts" className="a-alerts" title="LIVE ALERTS" delay={480}
+    <Panel id="sec-alerts" className="a-alerts" title="RECORDED ALERTS" delay={480}
       right={<span className="sim-tag">PERSISTED BACKEND EVENTS</span>}>
       <div className="note">Recorded application alerts. These are not packet-capture or external threat-intelligence detections.</div>
       <div className="tb">
@@ -1129,7 +1113,7 @@ const AlertsPanel = memo(function AlertsPanel({ alerts, onView }) {
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <div className="empty">No alerts match your filters.</div>}
+        {rows.length === 0 && <div className="empty">{alerts.length === 0 ? "No alerts recorded." : "No alerts match your filters."}</div>}
       </div>
     </Panel>
   );
@@ -1155,7 +1139,7 @@ function Modal({ title, onClose, children }) {
   );
 }
 
-function FlatNetworkMap({ topology, selectedId, onSelect }) {
+function FlatNetworkMap({ topology, selectedId, onSelect, loading }) {
   const devices = topology?.devices || [];
   const links = topology?.links || [];
   const positions = devices.map((device, index) => {
@@ -1175,8 +1159,12 @@ function FlatNetworkMap({ topology, selectedId, onSelect }) {
         <h2>NETWORK TOPOLOGY MAP</h2>
         <div className="pt-r"><span className="sim-tag">PERSISTED BACKEND STATE</span></div>
       </header>
-      {devices.length === 0 ? (
-        <div className="empty">No persisted devices are available. Add devices in Network Topology.</div>
+      {loading ? (
+        <div className="empty">Loading persisted topology…</div>
+      ) : !topology ? (
+        <div className="empty">Topology data unavailable.</div>
+      ) : devices.length === 0 ? (
+        <div className="empty">No network topology created yet. Add devices and connections to begin.</div>
       ) : (
         <div className="flat-network-map" role="img" aria-label={`Topology map with ${devices.length} devices and ${links.length} links`}>
           <svg viewBox="0 0 850 520" preserveAspectRatio="xMidYMid meet">
@@ -1332,7 +1320,7 @@ export default function App({
             <>
               {pageError && <div className="mode-note mode-error" role="alert">{pageError}</div>}
               {notice && <div className="mode-note" role="status">{notice}</div>}
-              <MetricsRow metrics={dashboard?.metrics} loading={loading} />
+              <MetricsRow metrics={dashboard?.metrics} loading={loading || !dashboard} />
               <div className="mode-note">NETWORK MODE: {system?.mode || "LOADING"} · PERSISTED APPLICATION STATE</div>
               <div className="map-actions">
                 {role === "ADMINISTRATOR" && (
@@ -1347,14 +1335,14 @@ export default function App({
               </div>
 
               <div className="grid">
-                <FlatNetworkMap topology={topology} selectedId={selectedId} onSelect={setSelectedId} />
+                <FlatNetworkMap topology={topology} selectedId={selectedId} onSelect={setSelectedId} loading={loading} />
                 <div className="stack">
                   <TopSources alerts={backendAlerts} />
                   <Panel id="sec-data" title="AI ANOMALY STATUS" tag={mlStatus?.status || "MODEL NOT TRAINED"} delay={260}>
                     <div className="hl-tiles">
-                      <div className="tile"><b>{trafficObservations.length}</b><span>RECENT OBSERVATIONS</span></div>
-                      <div className="tile"><b>{dashboard?.metrics?.detected_anomalies ?? 0}</b><span>DETECTED ANOMALIES</span></div>
-                      <div className="tile"><b>{mlPredictions.filter((item) => item.classification === "ANOMALOUS").length}</b><span>RECENT ANOMALIES</span></div>
+                      <div className="tile"><b>{dashboard ? trafficObservations.length : "—"}</b><span>RECENT OBSERVATIONS</span></div>
+                      <div className="tile"><b>{dashboard?.metrics?.detected_anomalies ?? "—"}</b><span>DETECTED ANOMALIES</span></div>
+                      <div className="tile"><b>{dashboard ? mlPredictions.filter((item) => item.classification === "ANOMALOUS").length : "—"}</b><span>RECENT ANOMALIES</span></div>
                     </div>
                     {mlStatus?.last_evaluation ? (
                       <div className="note">

@@ -150,6 +150,14 @@ export default function TopologyWorkspace({ isAdmin }) {
   const selectedLink = selected?.type === "LINK"
     ? topology?.links.find((link) => link.id === selected.id)
     : null;
+  const inventory = topology?.devices.reduce((counts, device) => {
+    const type = device.device_type;
+    if (type.includes("ROUTER")) counts.routers += 1;
+    if (["SWITCH", "L3_SWITCH", "CORE_SWITCH", "DISTRIBUTION_SWITCH", "ACCESS_SWITCH"].includes(type)) counts.switches += 1;
+    if (["HOST", "LAPTOP", "WORKSTATION", "WIRELESS_LAPTOP"].includes(type)) counts.hosts += 1;
+    if (["SERVER", "FILE_SERVER", "WEB_SERVER", "DATABASE_SERVER", "APPLICATION_SERVER"].includes(type)) counts.servers += 1;
+    return counts;
+  }, { routers: 0, switches: 0, hosts: 0, servers: 0 });
 
   useEffect(() => {
     if (!selectedDevice) return;
@@ -666,9 +674,8 @@ export default function TopologyWorkspace({ isAdmin }) {
           ) : topology.devices.length === 0 ? (
             <div className="topology-empty-state">
               <div className="topology-empty-icon"><DeviceGlyph type="ROUTER" size={72} /></div>
-              <strong>NO NETWORK TOPOLOGY CONFIGURED</strong>
+              <strong>No network topology created yet. Add devices and connections to begin.</strong>
               <span>Start building your network by dragging devices from the device library.</span>
-              <small>0 Devices · 0 Links</small>
             </div>
           ) : (
             <ReactFlow
@@ -852,15 +859,19 @@ export default function TopologyWorkspace({ isAdmin }) {
         <div className="topology-routes">
           <span>Primary route: {topology.primary_route?.join(" → ") || "Unavailable"}</span>
           <span>Active route: {topology.active_route?.join(" → ") || "Unavailable"}</span>
-          <span>Available routes: {topology.available_routes?.length ?? 0}</span>
+          <span>Available routes: {topology.available_routes?.length ?? "—"}</span>
         </div>
       )}
       <div className="topology-statusbar" role="status">
-        <span>{topology?.devices?.length ?? 0} Devices</span>
-        <span>{topology?.links?.length ?? 0} Links</span>
+        <span>{topology?.devices?.length ?? "—"} Devices</span>
+        <span>{topology?.links?.length ?? "—"} Connections</span>
+        <span>Routers: {inventory?.routers ?? "—"}</span>
+        <span>Switches: {inventory?.switches ?? "—"}</span>
+        <span>Hosts: {inventory?.hosts ?? "—"}</span>
+        <span>Servers: {inventory?.servers ?? "—"}</span>
         <span>Selected: {selectedDevice?.name || (selectedLink ? `${selectedLink.source} — ${selectedLink.target}` : "None")}</span>
-        <span>Network: {topology?.devices?.length ? "CONFIGURED" : "EMPTY"}</span>
-        <span>Simulation: READY</span>
+        <span>Network: {topology === null ? "UNAVAILABLE" : topology.devices.length ? "CONFIGURED" : "EMPTY"}</span>
+        <span>Mode: NetworkX simulation</span>
         <span>{busy ? "Working…" : "No unsaved changes"}</span>
       </div>
     </section>

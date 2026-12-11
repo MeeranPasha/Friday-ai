@@ -1,9 +1,9 @@
 .login-screen {
-  --login-cyan: #00e5ff;
-  --login-blue: #1ea7ff;
-  --login-text: #d9f6ff;
-  --login-muted: #7fa6b8;
-  --login-glass: rgba(6, 16, 32, 0.76);
+  --login-cyan: #00D4FF;
+  --login-blue: #3978FF;
+  --login-text: #EDF4FF;
+  --login-muted: #94A7C4;
+  --login-glass: rgba(17, 29, 49, 0.84);
   position: relative;
   display: flex;
   min-height: 100vh;

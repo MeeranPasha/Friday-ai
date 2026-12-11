@@ -1,8 +1,44 @@
-from sqlalchemy import select
+from flask import current_app
+from sqlalchemy import delete, select
 
 from src.app import create_app
 from src.app.extensions import db
-from src.app.models import Alert, Incident, NetworkDevice, NetworkLink, SystemSetting
+from src.app.models import (
+    Alert,
+    AnomalyPrediction,
+    DecisionRecord,
+    Incident,
+    IncidentResolution,
+    MonitoringObservation,
+    NetworkDevice,
+    NetworkLink,
+    RecoveryVerification,
+    SystemSetting,
+    TrafficObservation,
+    TopologySnapshot,
+)
+from src.app.integrations.packet_tracer import PacketTracerAdapter
+
+
+def clear_operational_records():
+    for model in (
+        DecisionRecord,
+        AnomalyPrediction,
+        Alert,
+        IncidentResolution,
+        RecoveryVerification,
+        Incident,
+        MonitoringObservation,
+        TrafficObservation,
+        NetworkLink,
+        NetworkDevice,
+        TopologySnapshot,
+    ):
+        db.session.execute(delete(model))
+    db.session.commit()
+    db.session.expire_all()
+    current_app.extensions["friday_network_engine"].refresh()
+    current_app.extensions["friday_active_route"] = None
 
 
 def test_admin_can_reset_topology(client):
@@ -26,11 +62,265 @@ def login_as(client, username):
     return {"X-CSRF-Token": response.json["csrf_token"]}
 
 
+def test_packet_tracer_adapter_normalizes_verified_structured_topology():
+    normalized = PacketTracerAdapter().normalize({
+        "devices": [
+            {"id": "r1", "name": "Router 1", "type": "ROUTER", "ip_address": "10.0.0.1"},
+            {"id": "pc1", "name": "PC 1", "type": "HOST", "ip_address": "10.0.0.10"},
+        ],
+        "links": [
+            {"source": "r1", "target": "pc1", "weight": 2, "connection_type": "ETHERNET"},
+        ],
+    })
+    assert normalized["devices"][0]["device_id"] == "r1"
+    assert normalized["devices"][0]["properties"]["source"] == "CISCO_PACKET_TRACER"
+    assert normalized["links"][0]["source_id"] == "r1"
+    assert normalized["links"][0]["target_id"] == "pc1"
+
+
+def test_packet_tracer_adapter_rejects_invalid_topology():
+    try:
+        PacketTracerAdapter().normalize({
+            "devices": [{"id": "r1", "name": "Router", "type": "ROUTER"}],
+            "links": [{"source": "r1", "target": "missing", "weight": 1}],
+        })
+    except ValueError as error:
+        assert "Link endpoint" in str(error)
+    else:
+        raise AssertionError("Invalid Packet Tracer topology was accepted")
+
+
+def test_packet_tracer_status_is_honest_about_direct_api_support(client):
+    headers = login_as(client, "admin")
+    response = client.get("/api/integrations/packet-tracer/status", headers=headers)
+    assert response.status_code == 200
+    status = response.json["packet_tracer"]
+    assert status["direct_api_supported"] is False
+    assert status["direct_pkt_parsing_supported"] is False
+    assert status["topology_import_supported"] is True
+
+
+def test_admin_can_import_packet_tracer_json_topology(client):
+    headers = login_as(client, "admin")
+    response = client.post(
+        "/api/integrations/packet-tracer/import",
+        headers=headers,
+        json={
+            "devices": [
+                {"device_id": "r1", "name": "Router 1", "device_type": "ROUTER", "ip_address": "10.0.0.1"},
+                {"device_id": "r2", "name": "Router 2", "device_type": "ROUTER", "ip_address": "10.0.0.2"},
+            ],
+            "links": [
+                {"source": "r1", "target": "r2", "weight": 1, "connection_type": "ETHERNET"},
+            ],
+        },
+    )
+    assert response.status_code == 201
+    assert response.json["topology"]["mode"] == "PACKET_TRACER"
+    topology = client.get("/api/topology")
+    assert topology.status_code == 200
+    assert topology.json["mode"] == "PACKET_TRACER"
+    assert len(topology.json["devices"]) == 2
+    assert len(topology.json["links"]) == 1
+
+
+def test_analyst_cannot_import_packet_tracer_topology(client):
+    headers = login_as(client, "analyst")
+    response = client.post(
+        "/api/integrations/packet-tracer/import",
+        headers=headers,
+        json={"devices": [], "links": []},
+    )
+    assert response.status_code == 403
+
+
+def test_packet_tracer_manual_disconnect_and_restore_use_shared_engine(client):
+    headers = login_as(client, "admin")
+    imported = client.post(
+        "/api/integrations/packet-tracer/import",
+        headers=headers,
+        json={
+            "devices": [
+                {"device_id": "r1", "name": "Router 1", "device_type": "ROUTER"},
+                {"device_id": "r2", "name": "Router 2", "device_type": "ROUTER"},
+            ],
+            "links": [
+                {"source": "r1", "target": "r2", "weight": 1},
+            ],
+        },
+    )
+    assert imported.status_code == 201
+    link_id = client.get("/api/topology").json["links"][0]["id"]
+
+    disconnected = client.post(
+        "/api/integrations/packet_tracer/events",
+        headers=headers,
+        json={
+            "component_type": "LINK",
+            "component_id": "r1-r2",
+            "link_id": link_id,
+            "action": "DISCONNECT",
+        },
+    )
+    assert disconnected.status_code == 200
+    with client.application.app_context():
+        link = db.session.get(NetworkLink, link_id)
+        assert link.status == "FAILURE_CONFIRMED"
+
+    restored = client.post(
+        "/api/integrations/packet_tracer/events",
+        headers=headers,
+        json={
+            "component_type": "LINK",
+            "component_id": "r1-r2",
+            "link_id": link_id,
+            "action": "RESTORE",
+        },
+    )
+    assert restored.status_code == 200
+    with client.application.app_context():
+        link = db.session.get(NetworkLink, link_id)
+        assert link.status == "HEALTHY"
+
+
 def test_network_engine_is_initialized_from_seeded_topology(app):
     engine = app.extensions["friday_network_engine"]
     assert engine.graph().number_of_nodes() == 6
     assert engine.graph().number_of_edges() == 6
     assert app.extensions["friday_active_route"] == ["h1", "s1", "s2", "s4", "h2"]
+
+
+def test_fresh_application_does_not_seed_operational_records(tmp_path):
+    fresh_app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-only-secret-key-not-for-production",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "SESSION_COOKIE_SECURE": False,
+    })
+    fresh_app.instance_path = str(tmp_path)
+    with fresh_app.app_context():
+        for model in (
+            NetworkDevice,
+            NetworkLink,
+            TopologySnapshot,
+            MonitoringObservation,
+            Incident,
+            RecoveryVerification,
+            Alert,
+            TrafficObservation,
+            AnomalyPrediction,
+            DecisionRecord,
+        ):
+            assert db.session.scalar(select(model.id).limit(1)) is None
+    fresh_app.extensions["friday_monitoring"].stop()
+
+
+def test_empty_operational_state_is_query_backed_and_survives_relogin(client):
+    headers = login_as(client, "admin")
+    with client.application.app_context():
+        clear_operational_records()
+
+    dashboard = client.get("/api/admin/dashboard")
+    assert dashboard.status_code == 200
+    metrics = dashboard.json["metrics"]
+    assert metrics["total_devices"] == 0
+    assert metrics["active_links"] == 0
+    assert metrics["failed_links"] == 0
+    assert metrics["active_incidents"] == 0
+    assert metrics["open_alerts"] == 0
+    assert metrics["detected_anomalies"] == 0
+    assert metrics["successful_recoveries"] == 0
+    assert metrics["packet_event_count"] == 0
+    assert metrics["traffic_observation_count"] == 0
+    assert dashboard.json["system"]["network_health"] == "UNKNOWN"
+
+    assert client.get("/api/topology").json["devices"] == []
+    assert client.get("/api/topology").json["links"] == []
+    assert client.get("/api/topology/snapshots").json["snapshots"] == []
+    assert client.get("/api/alerts").json["alerts"] == []
+    assert client.get("/api/incidents").json["incidents"] == []
+    assert client.get("/api/monitoring/observations").json["observations"] == []
+    assert client.get("/api/traffic/observations").json["observations"] == []
+
+    client.post("/api/auth/logout", headers=headers)
+    login_as(client, "admin")
+    refreshed = client.get("/api/admin/dashboard")
+    assert refreshed.json["metrics"]["total_devices"] == 0
+    assert refreshed.json["system"]["network_health"] == "UNKNOWN"
+
+
+def test_dashboard_counters_follow_device_and_link_mutations(client):
+    headers = login_as(client, "admin")
+    with client.application.app_context():
+        clear_operational_records()
+
+    first = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "host-a", "name": "Host A", "device_type": "HOST"},
+    )
+    second = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "server-b", "name": "Server B", "device_type": "SERVER"},
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+    link = client.post(
+        "/api/topology/links",
+        headers=headers,
+        json={"source": "host-a", "target": "server-b", "weight": 1},
+    )
+    assert link.status_code == 201
+    metrics = client.get("/api/admin/dashboard").json["metrics"]
+    assert metrics["total_devices"] == 2
+    assert metrics["active_links"] == 1
+
+    assert client.delete(
+        f"/api/topology/links/{link.json['link']['id']}",
+        headers=headers,
+    ).status_code == 200
+    assert client.delete(
+        f"/api/topology/devices/{first.json['device']['id']}",
+        headers=headers,
+    ).status_code == 200
+    assert client.delete(
+        f"/api/topology/devices/{second.json['device']['id']}",
+        headers=headers,
+    ).status_code == 200
+    metrics = client.get("/api/admin/dashboard").json["metrics"]
+    assert metrics["total_devices"] == 0
+    assert metrics["active_links"] == 0
+
+
+def test_successful_recovery_requires_a_persisted_successful_verification(client):
+    login_as(client, "admin")
+    with client.application.app_context():
+        clear_operational_records()
+        incident = Incident(
+            affected_component_type="LINK",
+            affected_component_id="host-a-server-b",
+            category="LINK_FAILURE",
+            severity="HIGH",
+            status="INCIDENT_CLOSED",
+        )
+        db.session.add(incident)
+        db.session.commit()
+        incident_id = incident.id
+
+    metrics = client.get("/api/admin/dashboard").json["metrics"]
+    assert metrics["successful_recoveries"] == 0
+
+    with client.application.app_context():
+        db.session.add(RecoveryVerification(
+            incident_id=incident_id,
+            check_number=1,
+            successful=True,
+            details="Connectivity verified",
+        ))
+        db.session.commit()
+    metrics = client.get("/api/admin/dashboard").json["metrics"]
+    assert metrics["successful_recoveries"] == 1
 
 
 def test_network_health_reflects_recovery_and_requires_live_monitoring(app, client, monkeypatch):
@@ -323,6 +613,14 @@ def test_monitoring_worker_start_is_idempotent_and_stops(app, client, monkeypatc
     stopped = client.post("/api/monitoring/stop", headers=headers)
     assert stopped.status_code == 200
     assert stopped.json["monitoring"]["running"] is False
+
+
+def test_monitoring_checks_do_not_fabricate_traffic_observations(app):
+    with app.app_context():
+        observations = app.extensions["friday_monitoring"].check_once()
+        assert observations
+        assert db.session.scalar(select(TrafficObservation.id).limit(1)) is None
+        assert db.session.scalar(select(MonitoringObservation.id).limit(1)) is not None
 
 
 def test_monitoring_creates_one_measured_incident_after_failure_threshold(app):

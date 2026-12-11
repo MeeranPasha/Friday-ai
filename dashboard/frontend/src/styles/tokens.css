@@ -1,19 +1,20 @@
 :root {
   color-scheme: dark;
 
-  --color-bg: #050811;
-  --color-bg-elevated: #09111f;
-  --color-panel: rgba(9, 20, 35, 0.78);
-  --color-cyan: #55d9ff;
-  --color-blue: #4b7cff;
+  --color-bg: #080D19;
+  --color-bg-elevated: #0D1526;
+  --color-panel: rgba(17, 29, 49, 0.92);
+  --color-cyan: #00D4FF;
+  --color-blue: #3978FF;
+  --color-violet: #9270FF;
   --color-teal: #43d7c9;
-  --color-green: #62dfa6;
-  --color-red: #ff5d73;
-  --color-amber: #ffc66d;
-  --color-text: #edfaff;
-  --color-text-muted: #8da6b5;
-  --color-border: rgba(85, 217, 255, 0.18);
-  --shadow-glow: 0 0 32px rgba(85, 217, 255, 0.14);
+  --color-green: #19D69B;
+  --color-red: #FF5268;
+  --color-amber: #FFB84D;
+  --color-text: #EDF4FF;
+  --color-text-muted: #94A7C4;
+  --color-border: rgba(0, 212, 255, 0.18);
+  --shadow-glow: 0 18px 46px rgba(2, 8, 20, 0.38), 0 0 28px rgba(0, 212, 255, 0.08);
 
   --radius-sm: 8px;
   --radius-md: 14px;

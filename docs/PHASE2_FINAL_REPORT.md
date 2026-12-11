@@ -19,6 +19,10 @@ centre.
 - Isolation Forest persistence and prediction
 - Decision records and deduplicated ML anomaly alerts
 - Command Centre, ML Analytics and network/recovery dashboards
+- Empty topology and operational counters are loaded from backend queries; no
+  topology is seeded on application startup
+- Monitoring records simulated NetworkX component health and does not create
+  packet or traffic records
 
 ## 3. Architecture
 
@@ -120,3 +124,6 @@ component restoration are separate operations.
 - The demonstration model uses a bounded deterministic dataset sample.
 - The evaluated model is moderate and should not be described as production-grade.
 - No complete Playwright/Cypress browser suite is installed.
+- Cisco Packet Tracer supports structured topology JSON import and launch/status
+  assistance. Direct `.pkt` parsing and an undocumented direct API are not
+  implemented.

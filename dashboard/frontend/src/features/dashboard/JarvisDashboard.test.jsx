@@ -22,4 +22,45 @@ describe("FRIDAY dashboard implementation", () => {
     expect(shell).toContain("INSUFFICIENT DATA");
     expect(shell).toContain("async function trainCICModel()");
   });
+
+  it("uses explicit empty states and database-backed operational counters", () => {
+    const shell = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
+      "utf8",
+    );
+    const dashboard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
+      "utf8",
+    );
+    const topology = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
+      "utf8",
+    );
+    expect(shell).toContain("No alerts recorded.");
+    expect(shell).toContain("No network incidents recorded.");
+    expect(shell).toContain("No packet events available.");
+    expect(dashboard).toContain("metrics?.packet_event_count");
+    expect(dashboard).toContain("metrics?.traffic_observation_count");
+    expect(dashboard).toContain("metrics?.detected_anomalies ?? \"—\"");
+    expect(topology).toContain("No network topology created yet. Add devices and connections to begin.");
+  });
+
+  it("includes the Packet Tracer integration and premium palette", () => {
+    const shell = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
+      "utf8",
+    );
+    const dashboard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
+      "utf8",
+    );
+    const tokens = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/tokens.css"),
+      "utf8",
+    );
+    expect(shell).toContain("Cisco Packet Tracer");
+    expect(shell).toContain("PacketTracerView");
+    expect(dashboard).toContain("packet-tracer");
+    expect(tokens).toContain("--color-bg: #080D19");
+  });
 });
