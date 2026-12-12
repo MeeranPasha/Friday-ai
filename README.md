@@ -16,6 +16,9 @@ Implemented:
 - Admin and SOC React dashboards
 - Database-backed topology and NetworkX route calculation
 - Device/link management, link restoration, and loadable topology snapshots
+- Validated subnet, gateway, VLAN, interface, and duplicate-IP configuration
+- Per-device connected/static/default route tables with longest-prefix selection
+- Topology version checks to reject stale editor writes
 - Startup-initialized NetworkX engine and persisted dashboard metrics
 - A shared backend network-health calculation exposed at `GET /api/network/health`
 - Live dashboard reconciliation after Socket.IO reconnects and state changes
@@ -27,25 +30,28 @@ Implemented:
 - Audited manual incident resolution with a required note
 - Administrator-configurable automatic incident resolution after verified recovery
 - Socket.IO real-time event delivery
+- Owner-scoped, persisted per-hop ICMP events with live playback controls
 - Recovery metrics and CSV export
 - Security response headers
 - Disabled real-network adapter boundary
-- Persisted traffic and application-generated simulation observations
+- Persisted imported traffic observations
 - Reusable preprocessing and feature schema for network-flow records
 - CIC-IDS2017/UNSW-style CSV aliases and chunked dataset loading
 - Isolation Forest training, persisted model artifacts, predictions, and evaluations
 - Persisted ML decisions and deduplicated anomaly alerts
 - ML and network-performance dashboard sections
-- Premium JARVIS-inspired login and command-center interface
-- Structured Cisco Packet Tracer topology import and operator-assisted launch
-- Packet Tracer status/event adapter with the shared NetworkX recovery pipeline
+- Native React Flow topology editor with device/link configuration and JSON import
+- FRIDAY-owned NetworkX topology and failure simulation
+- Bounded ICMP reachability simulation with persisted packet results and event timelines
+- Recovery verification using delivered simulated ICMP packets
+- Professional light-theme login and command-centre interface
 
 Not implemented:
 
 - Physical SNMP, NETCONF, RESTCONF, or SSH operations
 - Authorized live packet capture or flow-export integration
-- Direct Cisco Packet Tracer `.pkt` binary parsing
-- Undocumented or unverified Cisco Packet Tracer REST/Python control
+- ARP, TCP/UDP, interface forwarding, queueing, bandwidth constraints, and full protocol-stack simulation
+- Simulated-flow generation and its integration with the anomaly model
 - Email-based password reset delivery
 - Browser notification permission integration
 - A production reverse-proxy deployment configuration
@@ -115,55 +121,29 @@ python -m flask --app app create-admin
 The CLI prompts for a username, email and password. This is the account used to
 demonstrate administrator topology, monitoring, ML training and settings.
 
-## Cisco Packet Tracer integration
+## Standalone topology workflow
 
-The application does not claim direct control of Cisco Packet Tracer without a
-verified supported interface. The current adapter provides:
+FRIDAY AI builds its own persisted network topology in the React Flow editor.
+Administrators can add, connect, configure, move, remove, snapshot, and import
+neutral JSON topologies. IP/subnet, gateway, interface addresses, VLANs, and
+link parameters are validated; edits can include the topology version to
+prevent stale overwrites. Imported device and link health remains unobserved;
+configuration data is not treated as proof of live connectivity. No external
+network simulator is required or controlled.
 
-- Detection and launch assistance for a Windows Packet Tracer executable.
-- Operator-assisted opening of an optional local `.pkt` file.
-- Administrator import of a structured `.json` topology exchange containing
-  `devices`/`nodes` and `links`/`connections`.
-- Normalization of imported devices and links into the existing SQLAlchemy
-  topology and NetworkX graph.
-- Manual disconnect, restore, and status-update observations from the operator.
-- Shared incident, route-calculation, and connectivity-verification services.
+Topology JSON imports use `POST /api/topology/import` and replace the current
+topology after validation. The importer accepts `devices`/`nodes` and
+`links`/`connections`/`edges` arrays, validates identifiers, device/link types,
+addresses, endpoint references, and supported link properties, and returns
+warnings for disconnected or unobserved components.
 
-The Packet Tracer adapter is honest about unsupported operations:
-
-- It does not parse proprietary `.pkt` binary files.
-- It does not invent or depend on an undocumented general-purpose Packet
-  Tracer REST/Python API.
-- It does not claim that a launch or route calculation reconfigured a real
-  Packet Tracer device.
-- Direct failure injection requires a future verified Packet Tracer bridge or
-  an operator-assisted workflow. Manual observations are processed through the
-  same backend incident and recovery engine.
-
-Set `FRIDAY_PACKET_TRACER_EXECUTABLE` to an explicit executable path when
-auto-detection cannot find Packet Tracer. No executable path or credential is
-stored in the database or frontend.
-
-### Detected installation on this laptop
-
-The inspected Windows environment currently reports:
-
-- OS: Windows 11 64-bit
-- Application: Cisco Packet Tracer 9.0.1
-- Installed version: `9.0.1.858`
-- Executable:
-  `C:\Program Files\Cisco Packet Tracer 9.0.1\bin\PacketTracer.exe`
-- Launch mechanism verified: executable plus optional `.pkt` argument
-- Bundled `.pkt` project examples: 293
-- Current running state: detected, not running
-- Direct proprietary `.pkt` parsing: unavailable and intentionally not attempted
-- Verified external API: none found in the installed help or executable inventory
-
-The dashboard reports `PACKET_TRACER_DETECTED` when this executable is found and
-not running. It reports `PACKET_TRACER_RUNNING` after launch, `TOPOLOGY_LOADED`
-after a `.pkt` selection or launch, and `INTEGRATION_READY` after a structured
-JSON topology manifest has been imported. Direct Packet Tracer control remains
-separate from NetworkX simulation.
+NetworkX graph changes represent FRIDAY's simulation state only. Failure
+injection, route selection, packet reachability simulation, and recovery
+verification do not configure physical network devices. ICMP simulation is a
+bounded graph-based model, not a complete IP or protocol-stack simulator.
+Connected routes and configured static/default routes use longest-prefix and
+metric selection; route forwarding still resolves against the simplified
+NetworkX topology rather than emulating each router's forwarding table.
 
 ## Traffic and ML workflow
 
@@ -173,13 +153,33 @@ source label. The label is supplied by the caller and is not independent proof
 of provenance. Simulated traffic and `LIVE_CAPTURE` records are rejected:
 neither represents an available packet source. The monitoring worker records
 NetworkX component health only; it does not manufacture packet or traffic
-records. Live packet capture and Cisco Packet Tracer import are not implemented.
+records. Live packet capture is not implemented.
 Packet/traffic records should appear only when actual records are imported or
 submitted by a supported source, with their source label visible.
 
-The current topology is the NetworkX simulation and remains separate from any
-future Packet Tracer importer. No Packet Tracer devices or events are seeded or
-created automatically.
+The current topology is FRIDAY's native NetworkX simulation. The application
+does not scan for, launch, or depend on an external network simulator.
+
+Administrators and security analysts can run bounded ICMP reachability checks
+through `POST /api/simulation/packets`. The dashboard uses
+`execution_mode: "live"` for a backend-driven run; omit that field for the
+legacy synchronous response. Results and engine-generated event timelines are
+persisted. `GET /api/simulation/packets` lists recent packets,
+`GET /api/simulation/runs/<id>` returns current run state, and
+`GET /api/simulation/runs/<id>/events?after_sequence=N` replays ordered events.
+Pause, resume, step, stop, and speed controls are available at
+`POST /api/simulation/runs/<id>/<action>`.
+
+The model uses endpoint IP syntax/family, the selected connected/static route
+and NetworkX path, component state, configured link latency/loss, and TTL at
+supported router types. Recovery verification is successful only when its
+simulated ICMP verification packets are delivered. The frontend animates
+packets only over the backend-selected route. The
+live event worker and playback controls are in-memory per application process;
+events and packet/run states are persisted. Unfinished runs are marked failed
+after a server restart and are not resumed. Automatic event retention is not
+configured. ARP, TCP/UDP, interface forwarding, queueing, bandwidth sharing,
+and simulated-flow ML predictions are not implemented.
 
 An administrator can train an Isolation Forest model from at least 20 persisted
 traffic observations:
@@ -251,10 +251,7 @@ npm audit
 - `GET /api/reports/incidents.csv`
 - `GET/POST /api/monitoring/status|start|stop|check`
 - `GET /api/monitoring/observations`
-- `GET /api/integrations/packet-tracer/status`
-- `POST /api/integrations/packet_tracer/launch`
-- `POST /api/integrations/packet-tracer/import`
-- `POST /api/integrations/packet_tracer/events`
+- `POST /api/topology/import`
 - `GET /api/ml/datasets/cic-ids2017`
 - `POST /api/ml/train/cic-ids2017`
 

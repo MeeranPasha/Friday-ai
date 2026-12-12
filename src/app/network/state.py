@@ -59,6 +59,9 @@ def calculate_network_health():
     )
 
     failed_devices = [device for device in devices if device.status in FAILED_STATES]
+    unobserved_devices = [
+        device for device in devices if device.status in {"UNOBSERVED", "UNKNOWN"}
+    ]
     active_device_ids = {
         device.device_id for device in devices if device.status not in FAILED_STATES
     }
@@ -66,7 +69,7 @@ def calculate_network_health():
         link
         for link in links
         if link.status not in FAILED_STATES
-        and link.administrative_state == "UP"
+        and link.administrative_state not in {"DOWN", "SHUTDOWN"}
         and link.source_id in active_device_ids
         and link.target_id in active_device_ids
     ]
@@ -75,10 +78,14 @@ def calculate_network_health():
         for link in links
         if (
             link.status in FAILED_STATES
-            or link.administrative_state != "UP"
+            or link.administrative_state in {"DOWN", "SHUTDOWN"}
             or link.source_id not in active_device_ids
             or link.target_id not in active_device_ids
         )
+    ]
+    unobserved_links = [
+        link for link in links
+        if link.status in {"UNOBSERVED", "UNKNOWN"} or link.administrative_state == "UNKNOWN"
     ]
 
     active_route = current_app.extensions.get("friday_active_route")
@@ -92,7 +99,8 @@ def calculate_network_health():
             None,
         )
 
-    connectivity_verified = graph.number_of_nodes() >= 2 and nx.is_connected(graph)
+    topology_connected = graph.number_of_nodes() >= 2 and nx.is_connected(graph)
+    connectivity_verified = topology_connected and not unobserved_devices and not unobserved_links
     if active_route and len(active_route) >= 2:
         route_operational = bool(
             all(graph.has_node(node) for node in active_route)
@@ -133,9 +141,9 @@ def calculate_network_health():
     if not devices:
         status = "UNKNOWN"
         reason = "No network topology is configured."
-    elif not active_device_ids or not connectivity_verified:
+    elif not active_device_ids or not topology_connected:
         status = "OFFLINE"
-        reason = "Operational devices do not form a verified connected topology."
+        reason = "The configured topology does not form a connected route."
     elif recovering:
         status = "RECOVERING"
         reason = "A recovery operation is awaiting verification."
@@ -144,7 +152,10 @@ def calculate_network_health():
         reason = "An unresolved critical incident affects the network."
     elif failed_devices or failed_links:
         status = "DEGRADED"
-        reason = "Connectivity is available, but one or more components are unavailable."
+        reason = "A simulated or observed component failure exists in the configured topology."
+    elif unobserved_devices or unobserved_links:
+        status = "UNKNOWN"
+        reason = "Topology/configuration is imported, but live device and link connectivity is unobserved."
     else:
         last_observed = latest_observation
         if last_observed is not None and last_observed.tzinfo is None:
@@ -172,10 +183,15 @@ def calculate_network_health():
         "active_device_ids": sorted(active_device_ids),
         "failed_devices": len(failed_devices),
         "failed_device_ids": sorted(device.device_id for device in failed_devices),
+        "unobserved_devices": len(unobserved_devices),
+        "unobserved_device_ids": sorted(device.device_id for device in unobserved_devices),
         "active_links": len(active_links),
         "active_link_ids": sorted(link.id for link in active_links),
         "failed_links": len(failed_links),
         "failed_link_ids": sorted(link.id for link in failed_links),
+        "unobserved_links": len(unobserved_links),
+        "unobserved_link_ids": sorted(link.id for link in unobserved_links),
+        "topology_connected": topology_connected,
         "connectivity_verified": connectivity_verified,
         "active_route": active_route,
         "active_incidents": [

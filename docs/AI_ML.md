@@ -2,10 +2,12 @@
 
 ## Supported collection sources
 
-- `SIMULATED`: NetworkX/application monitoring observations. Clearly simulation-derived.
 - `CSV_DATASET`: Locally uploaded CIC-IDS2017-style or UNSW-NB15-style flow data.
 - `APPLICATION_LOG`: Authorized application log observations.
-- `LIVE_CAPTURE`: Reserved source type. Live packet capture is not currently implemented.
+
+The observation API currently accepts only `CSV_DATASET` and
+`APPLICATION_LOG`. `SIMULATED` and `LIVE_CAPTURE` are not accepted: FRIDAY does
+not yet generate packet flows or capture live packets.
 
 No packet payload or credential content is collected.
 

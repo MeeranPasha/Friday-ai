@@ -124,6 +124,5 @@ component restoration are separate operations.
 - The demonstration model uses a bounded deterministic dataset sample.
 - The evaluated model is moderate and should not be described as production-grade.
 - No complete Playwright/Cypress browser suite is installed.
-- Cisco Packet Tracer supports structured topology JSON import and launch/status
-  assistance. Direct `.pkt` parsing and an undocumented direct API are not
-  implemented.
+- FRIDAY AI uses its own topology editor and NetworkX simulation; it does not
+  integrate with or require an external network simulator.

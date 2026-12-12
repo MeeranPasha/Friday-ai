@@ -11,6 +11,7 @@ export default function App() {
   const [csrfToken, setCsrfToken] = useState("");
   const [checkingSession, setCheckingSession] = useState(true);
   const [realtimeEventCount, setRealtimeEventCount] = useState(0);
+  const [realtimeSocket, setRealtimeSocket] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -44,10 +45,12 @@ export default function App() {
 
   useEffect(() => {
     if (!user) {
+      setRealtimeSocket(null);
       return undefined;
     }
 
     const socket = io({ withCredentials: true });
+    setRealtimeSocket(socket);
     socket.on("friday:event", () => {
       setRealtimeEventCount((count) => count + 1);
     });
@@ -57,6 +60,7 @@ export default function App() {
 
     return () => {
       socket.disconnect();
+      setRealtimeSocket((current) => current === socket ? null : current);
     };
   }, [user]);
 
@@ -68,8 +72,9 @@ export default function App() {
       setCsrfToken,
       checkingSession,
       realtimeEventCount,
+      realtimeSocket,
     }),
-    [user, csrfToken, checkingSession, realtimeEventCount],
+    [user, csrfToken, checkingSession, realtimeEventCount, realtimeSocket],
   );
 
   if (checkingSession) {

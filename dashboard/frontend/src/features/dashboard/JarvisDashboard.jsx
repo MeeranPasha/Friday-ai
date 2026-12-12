@@ -10,10 +10,10 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from "
    ===================================================================== */
 
 /* ============================ CONSTANTS ============================ */
-const STATUS_COLOR = { healthy: "#22f09a", warning: "#ffb020", failed: "#ff3b4e" };
+const STATUS_COLOR = { healthy: "#16A34A", warning: "#D97706", failed: "#DC2626" };
 const STATUS_RGB = { healthy: "34,240,154", warning: "255,176,32", failed: "255,59,78" };
 const STATUS_LABEL = { healthy: "HEALTHY", warning: "DEGRADED", failed: "OFFLINE" };
-const LINK_COLOR = { up: "#22e6ff", degraded: "#ffb020", down: "#ff3b4e", backup: "#19f5d2" };
+const LINK_COLOR = { up: "#2563EB", degraded: "#D97706", down: "#DC2626", backup: "#0EA5E9" };
 const LINK_LABEL = { up: "ACTIVE", degraded: "DEGRADED", down: "FAILED", backup: "BACKUP ROUTE" };
 const TYPE_LABEL = { router: "Router", switch: "Switch", server: "Server", firewall: "Firewall", host: "Host", ap: "Wireless AP" };
 const SEV = {
@@ -78,6 +78,7 @@ function formatMetric(value) {
 const SIDE_ITEMS = [
   { k: "command", label: "Command Centre", icon: "command", section: "overview" },
   { k: "topology", label: "Network Topology", icon: "topology", section: "topology" },
+  { k: "packet", label: "Packet Simulation", icon: "packet", section: "simulation" },
   { k: "monitor", label: "Monitoring", icon: "monitor", section: "monitoring" },
   { k: "sim", label: "Failure Simulation", icon: "sim", section: "topology" },
   { k: "recovery", label: "Recovery Management", icon: "recovery", section: "recovery" },
@@ -89,6 +90,7 @@ const SIDE_ITEMS = [
 const HEAD_ITEMS = [
   { k: "command", label: "COMMAND CENTRE", section: "overview" },
   { k: "topology", label: "NETWORK TOPOLOGY", section: "topology" },
+  { k: "packet", label: "PACKET SIMULATION", section: "simulation" },
   { k: "monitor", label: "MONITORING", section: "monitoring" },
   { k: "alerts", label: "ALERTS", section: "alerts" },
   { k: "recovery", label: "RECOVERY", section: "recovery" },
@@ -110,30 +112,6 @@ function smoothPath(pts) {
     d += ` C${c1x.toFixed(2)},${c1y.toFixed(2)} ${c2x.toFixed(2)},${c2y.toFixed(2)} ${p2.x.toFixed(2)},${p2.y.toFixed(2)}`;
   }
   return d;
-}
-
-function useFonts() {
-  useEffect(() => {
-    if (document.getElementById("fr-fonts")) return;
-    const l = document.createElement("link");
-    l.id = "fr-fonts";
-    l.rel = "stylesheet";
-    l.href = "https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap";
-    document.head.appendChild(l);
-  }, []);
-}
-
-function useReducedMotion() {
-  const get = () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const [r, setR] = useState(get);
-  useEffect(() => {
-    if (!window.matchMedia) return undefined;
-    const m = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const f = () => setR(m.matches);
-    if (m.addEventListener) m.addEventListener("change", f); else m.addListener(f);
-    return () => { if (m.removeEventListener) m.removeEventListener("change", f); else m.removeListener(f); };
-  }, []);
-  return r;
 }
 
 function useSize(ref) {
@@ -204,14 +182,14 @@ function Logo() {
   return (
     <svg viewBox="0 0 64 64" role="img" aria-label="FRIDAY AI logo">
       <defs>
-        <linearGradient id="frg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#7df3ff" /><stop offset="1" stopColor="#12b8ff" /></linearGradient>
-        <radialGradient id="frg2"><stop offset="0" stopColor="#22e6ff" stopOpacity=".55" /><stop offset="1" stopColor="#22e6ff" stopOpacity="0" /></radialGradient>
+        <linearGradient id="frg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#60a5fa" /><stop offset="1" stopColor="#2563eb" /></linearGradient>
+        <radialGradient id="frg2"><stop offset="0" stopColor="#2563eb" stopOpacity=".18" /><stop offset="1" stopColor="#2563eb" stopOpacity="0" /></radialGradient>
       </defs>
       <circle cx="32" cy="32" r="30" fill="url(#frg2)" />
-      <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="rgba(34,230,255,.07)" stroke="url(#frg1)" strokeWidth="2" />
-      <circle className="lg-spin" cx="32" cy="32" r="19" fill="none" stroke="#22e6ff" strokeWidth="1.4" strokeDasharray="6 5" />
+      <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="rgba(37,99,235,.05)" stroke="url(#frg1)" strokeWidth="2" />
+      <circle className="lg-spin" cx="32" cy="32" r="19" fill="none" stroke="#2563eb" strokeWidth="1.4" strokeDasharray="6 5" />
       <path d="M24 44V21h19M24 31.5h14" fill="none" stroke="url(#frg1)" strokeWidth="4" strokeLinecap="square" />
-      <circle cx="44" cy="41" r="3" fill="#22e6ff" />
+      <circle cx="44" cy="41" r="3" fill="#2563eb" />
     </svg>
   );
 }
@@ -220,75 +198,6 @@ function Logo() {
 
 
 /* ============================ BACKGROUND FX ============================ */
-function BackgroundFX({ enabled, reduced }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    const cv = ref.current;
-    if (!cv) return undefined;
-    const ctx = cv.getContext("2d");
-    let w = 0, h = 0, raf = 0, last = performance.now(), t = 0;
-    const resize = () => {
-      w = window.innerWidth; h = window.innerHeight;
-      cv.width = w; cv.height = h;
-      ctx.clearRect(0, 0, w, h);
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    if (!enabled || reduced) {
-      ctx.clearRect(0, 0, w, h);
-      return () => window.removeEventListener("resize", resize);
-    }
-    const P = Array.from({ length: 60 }, (_, i) => ({
-      x: ((i * 97) % 100) / 100, y: ((i * 53) % 100) / 100,
-      r: 0.6 + (((i * 31) % 10) / 10) * 1.4, s: 0.01 + (((i * 17) % 10) / 10) * 0.03, ph: i,
-    }));
-    const frame = (now) => {
-      raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
-      ctx.clearRect(0, 0, w, h);
-      for (const p of P) {
-        p.y -= p.s * dt; if (p.y < -0.02) p.y = 1.02;
-        const a = 0.18 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.2 + p.ph));
-        ctx.beginPath();
-        ctx.arc(p.x * w + Math.sin(t * 0.3 + p.ph) * 14, p.y * h, p.r, 0, 6.2832);
-        ctx.fillStyle = `rgba(80,230,255,${a})`;
-        ctx.fill();
-      }
-    };
-    raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); window.removeEventListener("resize", resize); };
-  }, [enabled, reduced]);
-  return <canvas ref={ref} className="fr-fx" aria-hidden="true" />;
-}
-
-/* ============================ GENERIC PANEL ============================ */
-function Panel({ id, className = "", title, tag, right, delay = 0, children }) {
-  return (
-    <section id={id} className={`panel ${className}`} style={{ animationDelay: `${delay}ms` }}>
-      <header className="pt">
-        <h2>{title}</h2>
-        <div className="pt-r">{right}{tag && <span className="sim-tag">{tag}</span>}</div>
-      </header>
-      {children}
-    </section>
-  );
-}
-
-/* ============================ HEADER ============================ */
-function Clock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <div className="clk">
-      <span>{now.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</span>
-      <b>{now.toLocaleTimeString("en-IN", { hour12: false })}</b>
-    </div>
-  );
-}
-
 function Header({ active, onNav, onMenu, alerts, unread, onRead, onOpenAlert, user, role, onLogout }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
@@ -442,9 +351,30 @@ const MetricsRow = memo(function MetricsRow({ metrics, loading }) {
       <MetricCard delay={160} tone="red" label="ACTIVE INCIDENTS"
         value={loading ? "…" : metrics?.active_incidents ?? "—"}
         lines={<><span>Open alerts <b className="am">{metrics?.open_alerts ?? "—"}</b></span><span>Detected anomalies <b className="dn">{metrics?.detected_anomalies ?? "—"}</b></span></>} />
-      <MetricCard delay={200} tone="cyan" label="PACKET EVENTS"
-        value={loading ? "…" : metrics?.packet_event_count ?? "—"}
-        lines={<span>Persisted observations with packet counts</span>} />
+      <MetricCard delay={200} tone="cyan" label="PACKET-COUNT OBSERVATIONS"
+        value={loading ? "…" : metrics?.packet_count_observations ?? "—"}
+        lines={<span>Traffic records that include packet counts</span>} />
+      <MetricCard delay={240} tone="cyan" label="SIMULATED PACKETS SENT"
+        value={loading ? "…" : metrics?.packets_sent ?? "—"}
+        lines={<span>Persisted ICMP simulation results</span>} />
+      <MetricCard delay={280} tone="green" label="PACKETS DELIVERED"
+        value={loading ? "…" : metrics?.packets_delivered ?? "—"}
+        lines={<span>Confirmed by the topology engine</span>} />
+      <MetricCard delay={320} tone="red" label="PACKETS DROPPED"
+        value={loading ? "…" : metrics?.packets_dropped ?? "—"}
+        lines={<span>Explicit engine drop outcomes</span>} />
+      <MetricCard delay={340} tone="red" label="PACKETS FAILED"
+        value={loading ? "…" : metrics?.packets_failed ?? "—"}
+        lines={<span>Unreachable, invalid or cancelled packets</span>} />
+      <MetricCard delay={360} tone="cyan" label="PACKET DELIVERY RATIO"
+        value={metrics?.packet_delivery_ratio_pct == null ? "—" : `${metrics.packet_delivery_ratio_pct}%`}
+        lines={<span>Delivered ÷ simulated packets</span>} />
+      <MetricCard delay={380} tone="amber" label="PACKET LOSS RATIO"
+        value={metrics?.packet_loss_ratio_pct == null ? "—" : `${metrics.packet_loss_ratio_pct}%`}
+        lines={<span>Explicit drops ÷ simulated packets</span>} />
+      <MetricCard delay={400} tone="cyan" label="AVERAGE PACKET LATENCY"
+        value={formatMetric(metrics?.average_packet_latency_ms)}
+        lines={<span>Successful simulated packets</span>} />
       <MetricCard delay={220} tone="cyan" label="NETWORK TRAFFIC RECORDS"
         value={loading ? "…" : metrics?.traffic_observation_count ?? "—"}
         lines={<span>Persisted traffic observations</span>} />
@@ -888,7 +818,7 @@ const NetworkMap = memo(function NetworkMap({ topology, selectedId, onSelect, mo
         <h2>3D FRIDAY NETWORK COMMAND MAP</h2>
         <div className="pt-r"><span className="sim-tag">PERSISTED TOPOLOGY</span></div>
       </header>
-      {NODES.length === 0 && <div className="note">No network topology imported. Open or import through Cisco Packet Tracer.</div>}
+      {NODES.length === 0 && <div className="note">No network topology configured. Add devices in Network Topology.</div>}
       <div className="map-wrap" ref={wrapRef}>
         <canvas
           ref={canvasRef}
@@ -1163,7 +1093,7 @@ function FlatNetworkMap({ topology, selectedId, onSelect, loading }) {
       ) : !topology ? (
         <div className="empty">Topology data unavailable.</div>
       ) : devices.length === 0 ? (
-        <div className="empty">No network topology imported. Open or import through Cisco Packet Tracer.</div>
+        <div className="empty">No network topology configured. Add devices in Network Topology.</div>
       ) : (
         <div className="flat-network-map" role="img" aria-label={`Topology map with ${devices.length} devices and ${links.length} links`}>
           <svg viewBox="0 0 850 520" preserveAspectRatio="xMidYMid meet">
@@ -1179,7 +1109,7 @@ function FlatNetworkMap({ topology, selectedId, onSelect, loading }) {
                   y1={source.y}
                   x2={target.x}
                   y2={target.y}
-                  stroke={failed ? "#ff3b4e" : "#22e6ff"}
+                  stroke={failed ? "#DC2626" : "#2563EB"}
                   strokeWidth={failed ? 3 : 2}
                   strokeDasharray={failed ? "8 6" : undefined}
                   opacity="0.9"
@@ -1203,9 +1133,9 @@ function FlatNetworkMap({ topology, selectedId, onSelect, loading }) {
                   style={{ cursor: "pointer" }}
                 >
                   {selected && <circle r="45" fill="none" stroke="#ffffff" strokeWidth="2" strokeDasharray="6 5" />}
-                  <circle r="30" fill="#071827" stroke={failed ? "#ff3b4e" : "#22f09a"} strokeWidth="3" />
-                  <text y="-40" textAnchor="middle" fill="#dffaff" fontSize="12">{item.device.name}</text>
-                  <text y="4" textAnchor="middle" fill={failed ? "#ff8f9b" : "#7dffbf"} fontSize="10">{item.device.status}</text>
+                  <circle r="30" fill="#FFFFFF" stroke={failed ? "#DC2626" : "#16A34A"} strokeWidth="2" />
+                  <text y="-40" textAnchor="middle" fill="#172B4D" fontSize="12">{item.device.name}</text>
+                  <text y="4" textAnchor="middle" fill={failed ? "#B91C1C" : "#15803D"} fontSize="10">{item.device.status}</text>
                 </g>
               );
             })}
@@ -1242,15 +1172,12 @@ export default function App({
   onMonitoringAction,
   onAlertAction,
 }) {
-  useFonts();
-  const reduced = useReducedMotion();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [sideActive, setSideActive] = useState("command");
   const [headActive, setHeadActive] = useState("command");
   const [selectedId, setSelectedId] = useState(null);
   const [modal, setModal] = useState(null);
-  const [settings, setSettings] = useState({ fx: true, scan: true });
   const [lastRead, setLastRead] = useState(0);
   const alerts = useMemo(() => backendAlerts.map((alert) => ({
     id: alert.id,
@@ -1278,15 +1205,11 @@ export default function App({
   const openAlert = useCallback((a) => setModal({ type: "alert", alert: a }), []);
   const closeModal = useCallback(() => setModal(null), []);
   const markRead = useCallback(() => setLastRead(alerts.length ? Math.max(...alerts.map((alert) => alert.id)) : 0), [alerts]);
-  const toggleSetting = (key) => setSettings((current) => ({ ...current, [key]: !current[key] }));
   const detail = modal && modal.type === "alert" ? modal.alert : null;
   const system = dashboard?.system;
 
   return (
     <div className="fr-app">
-      <BackgroundFX enabled={settings.fx} reduced={reduced} />
-      {settings.scan && <div className="fr-scan" aria-hidden="true" />}
-
       <Header
         active={headActive}
         onNav={onHead}

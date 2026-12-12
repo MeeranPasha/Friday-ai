@@ -1,0 +1,497 @@
+.packet-simulation-workspace {
+  display: grid;
+  gap: 16px;
+  color: #172b4d;
+}
+
+.packet-simulation-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.packet-simulation-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.packet-simulation-header p:last-child {
+  margin: 7px 0 0;
+  color: #64748b;
+  font-size: 0.82rem;
+}
+
+.packet-protocol-badge {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.packet-simulation-form {
+  display: grid;
+  grid-template-columns: minmax(145px, 1.2fr) minmax(145px, 1.2fr) repeat(4, minmax(85px, 0.6fr));
+  align-items: end;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.packet-simulation-form label {
+  display: grid;
+  gap: 6px;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.packet-simulation-form select,
+.packet-simulation-form input {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #fff;
+  color: #172b4d;
+  font: inherit;
+  font-size: 0.76rem;
+}
+
+.packet-simulation-form select:focus,
+.packet-simulation-form input:focus {
+  border-color: #2563eb;
+  outline: 3px solid #dbeafe;
+}
+
+.packet-simulation-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.packet-simulation-actions button,
+.packet-history-button {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid #2563eb;
+  border-radius: 7px;
+  background: #2563eb;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.packet-simulation-actions button.secondary,
+.packet-history-button {
+  border-color: #e2e8f0;
+  background: #fff;
+  color: #334155;
+}
+
+.packet-simulation-actions button:hover:not(:disabled),
+.packet-history-button:hover {
+  filter: brightness(0.96);
+}
+
+.packet-simulation-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.packet-simulation-actions button.danger {
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.packet-simulation-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+  color: #64748b;
+  font-size: 0.72rem;
+}
+
+.packet-simulation-toolbar > span:nth-child(2) {
+  margin-right: auto;
+}
+
+.packet-simulation-toolbar button {
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.packet-simulation-toolbar button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.packet-run-status {
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 700;
+}
+
+.packet-run-status-running,
+.packet-run-status-stepping {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.packet-run-status-paused {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.packet-run-status-completed {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.packet-run-status-failed,
+.packet-run-status-cancelled {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.packet-simulation-boundary {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid #0ea5e9;
+  background: #f0f9ff;
+  color: #475569;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.packet-empty-state {
+  display: grid;
+  min-height: 74px;
+  align-content: center;
+  padding: 12px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.78rem;
+}
+
+.packet-simulation-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.packet-flow-panel,
+.packet-results-panel {
+  min-width: 0;
+}
+
+.packet-flow-panel h3,
+.packet-results-panel h3 {
+  margin: 0;
+  color: #172b4d;
+  font-size: 1rem;
+}
+
+.packet-flow-canvas {
+  height: min(52vh, 480px);
+  min-height: 320px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.packet-flow-node {
+  display: grid;
+  gap: 3px;
+  min-width: 100px;
+  color: #172b4d;
+  font-size: 0.7rem;
+  text-align: center;
+}
+
+.packet-flow-node span,
+.packet-flow-node small {
+  color: #64748b;
+  font-size: 0.62rem;
+}
+
+.topology-node-packet-active {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px #dbeafe, 0 4px 12px rgba(37, 99, 235, 0.16) !important;
+}
+
+.topology-node-packet-source {
+  border-left: 4px solid #0ea5e9 !important;
+}
+
+.topology-node-packet-destination {
+  border-right: 4px solid #16a34a !important;
+}
+
+.react-flow__node-packetMarker {
+  width: auto !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  pointer-events: none !important;
+}
+
+.packet-marker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.18);
+  color: #1d4ed8;
+}
+
+.packet-marker span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.packet-marker small {
+  color: #334155;
+  font-size: 0.56rem;
+  font-weight: 700;
+}
+
+.packet-marker-success span {
+  background: #16a34a;
+}
+
+.packet-marker-failed span {
+  background: #dc2626;
+}
+
+.packet-marker-in_progress span {
+  box-shadow: 0 0 0 4px #dbeafe;
+}
+
+.packet-route-summary {
+  margin: 11px 0 0;
+  padding: 10px;
+  border-radius: 7px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.packet-results-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.packet-result-list {
+  display: grid;
+  max-height: 190px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.packet-result-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 50px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #fff;
+  color: #172b4d;
+  cursor: pointer;
+  text-align: left;
+}
+
+.packet-result-item:last-child {
+  border-bottom: 0;
+}
+
+.packet-result-item.selected {
+  background: #eff6ff;
+}
+
+.packet-result-item > span:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.packet-result-item small {
+  color: #64748b;
+  font-size: 0.68rem;
+}
+
+.packet-status {
+  padding: 4px 7px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.packet-status-success {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.packet-status-failed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.packet-status-in_progress {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.packet-inspection {
+  margin-top: 12px;
+}
+
+.packet-inspection dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.packet-inspection dl div {
+  min-width: 0;
+}
+
+.packet-inspection dt {
+  color: #64748b;
+  font-size: 0.66rem;
+}
+
+.packet-inspection dd {
+  margin: 3px 0 0;
+  color: #172b4d;
+  font-size: 0.74rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.packet-inspection h4 {
+  margin: 16px 0 8px;
+  font-size: 0.82rem;
+}
+
+.packet-event-timeline {
+  display: grid;
+  gap: 0;
+  max-height: 310px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.packet-event-timeline li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid #e2e8f0;
+}
+
+.packet-event-timeline time {
+  color: #64748b;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.packet-event-timeline li span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.packet-event-timeline strong {
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.packet-event-timeline small {
+  color: #64748b;
+  font-size: 0.63rem;
+}
+
+@media (max-width: 1100px) {
+  .packet-simulation-form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 800px) {
+  .packet-simulation-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 620px) {
+  .packet-simulation-header {
+    display: grid;
+    padding: 14px;
+  }
+
+  .packet-simulation-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .packet-simulation-actions {
+    grid-column: 1 / -1;
+  }
+
+  .packet-simulation-actions button {
+    flex: 1;
+  }
+}

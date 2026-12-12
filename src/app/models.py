@@ -317,6 +317,152 @@ class RecoveryVerification(db.Model):
         }
 
 
+class PacketSimulation(db.Model):
+    __tablename__ = "packet_simulations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    simulation_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    packet_id: Mapped[str] = mapped_column(String(36), unique=True, nullable=False)
+    source_device_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    destination_device_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    source_ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    destination_ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    protocol: Mapped[str] = mapped_column(String(16), nullable=False)
+    packet_size: Mapped[int] = mapped_column(nullable=False)
+    initial_ttl: Mapped[int] = mapped_column(nullable=False)
+    remaining_ttl: Mapped[int] = mapped_column(nullable=False)
+    random_seed: Mapped[int] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    forwarding_path: Mapped[list] = mapped_column(db.JSON, default=list, nullable=False)
+    latency_ms: Mapped[float] = mapped_column(default=0, nullable=False)
+    drop_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    events = db.relationship(
+        "PacketSimulationEvent",
+        back_populates="packet",
+        cascade="all, delete-orphan",
+        order_by="PacketSimulationEvent.sequence",
+    )
+
+    def to_dict(self, include_events=True):
+        events = self.events if include_events else []
+        route_event = next(
+            (event for event in events if event.event_type == "ROUTE_LOOKUP"),
+            None,
+        )
+        current_event = events[-1] if events else None
+        return {
+            "simulation_id": self.simulation_id,
+            "packet_id": self.packet_id,
+            "source_device_id": self.source_device_id,
+            "destination_device_id": self.destination_device_id,
+            "source_ip": self.source_ip,
+            "destination_ip": self.destination_ip,
+            "protocol": self.protocol,
+            "packet_size": self.packet_size,
+            "initial_ttl": self.initial_ttl,
+            "remaining_ttl": self.remaining_ttl,
+            "random_seed": self.random_seed,
+            "status": self.status,
+            "forwarding_path": self.forwarding_path or [],
+            "selected_route": (
+                route_event.details.get("selected_route", [])
+                if route_event
+                else self.forwarding_path or []
+            ),
+            "completed_hops": [
+                event.device_id
+                for event in events
+                if event.event_type == "HOP_ARRIVED" and event.device_id
+            ],
+            "current_hop": (
+                current_event.details.get("hop_number")
+                if current_event and current_event.details
+                else None
+            ),
+            "next_hop": (
+                current_event.details.get("next_hop")
+                if current_event and current_event.details
+                else None
+            ),
+            "current_interface": (
+                current_event.details.get("interface_id")
+                if current_event and current_event.details
+                else None
+            ),
+            "latency_ms": self.latency_ms,
+            "drop_reason": self.drop_reason,
+            "started_at": self.started_at.isoformat(),
+            "completed_at": (
+                self.completed_at.isoformat()
+                if self.status in {"DELIVERED", "FAILED", "DROPPED", "CANCELLED", "SUCCESS"}
+                else None
+            ),
+            "events": [event.to_dict() for event in events],
+        }
+
+
+class PacketSimulationEvent(db.Model):
+    __tablename__ = "packet_simulation_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    packet_id: Mapped[int] = mapped_column(
+        db.ForeignKey("packet_simulations.id"),
+        nullable=False,
+        index=True,
+    )
+    sequence: Mapped[int] = mapped_column(nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    device_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    link_id: Mapped[int | None] = mapped_column(nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    details: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    packet = db.relationship("PacketSimulation", back_populates="events")
+
+    def to_dict(self):
+        return {
+            "event_id": self.id,
+            "simulation_id": self.packet.simulation_id,
+            "sequence": self.sequence,
+            "event_type": self.event_type,
+            "device_id": self.device_id,
+            "link_id": self.link_id,
+            "status": self.status,
+            "message": self.message,
+            "details": self.details or {},
+            "occurred_at": self.occurred_at.isoformat(),
+        }
+
+
+class PacketSimulationRun(db.Model):
+    __tablename__ = "packet_simulation_runs"
+
+    simulation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(db.ForeignKey("users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
+    event_sequence: Mapped[int] = mapped_column(default=0, nullable=False)
+    request_data: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    def to_dict(self):
+        return {
+            "simulation_id": self.simulation_id,
+            "status": self.status,
+            "event_sequence": self.event_sequence,
+            "request_data": self.request_data or {},
+            "error": self.error,
+            "created_at": self.created_at.isoformat(),
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }
+
+
 class Alert(db.Model):
     __tablename__ = "alerts"
 
@@ -472,41 +618,6 @@ class MLEvaluation(db.Model):
             "false_positive_rate": self.false_positive_rate,
             "detection_rate": self.detection_rate,
             "evaluated_at": self.evaluated_at.isoformat(),
-        }
-
-
-class PacketTracerConnection(db.Model):
-    __tablename__ = "packet_tracer_connections"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    executable_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    installed_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    running: Mapped[bool] = mapped_column(default=False, nullable=False)
-    selected_topology_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    topology_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    topology_source: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    device_count: Mapped[int] = mapped_column(default=0, nullable=False)
-    link_count: Mapped[int] = mapped_column(default=0, nullable=False)
-    integration_status: Mapped[str] = mapped_column(String(32), default="NOT_INSTALLED", nullable=False)
-    last_checked_at: Mapped[datetime | None] = mapped_column(nullable=True)
-    last_synced_at: Mapped[datetime | None] = mapped_column(nullable=True)
-    details: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
-
-    def to_dict(self):
-        return {
-            "id": self.id,
-            "executable_path": self.executable_path,
-            "installed_version": self.installed_version,
-            "running": self.running,
-            "selected_topology_path": self.selected_topology_path,
-            "topology_format": self.topology_format,
-            "topology_source": self.topology_source,
-            "device_count": self.device_count,
-            "link_count": self.link_count,
-            "integration_status": self.integration_status,
-            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
-            "last_synced_at": self.last_synced_at.isoformat() if self.last_synced_at else None,
-            "details": self.details or {},
         }
 
 

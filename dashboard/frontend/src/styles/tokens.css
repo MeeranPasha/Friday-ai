@@ -1,26 +1,26 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  --color-bg: #080D19;
-  --color-bg-elevated: #0D1526;
-  --color-panel: rgba(17, 29, 49, 0.92);
-  --color-cyan: #00D4FF;
-  --color-blue: #3978FF;
-  --color-violet: #9270FF;
-  --color-teal: #43d7c9;
-  --color-green: #19D69B;
-  --color-red: #FF5268;
-  --color-amber: #FFB84D;
-  --color-text: #EDF4FF;
-  --color-text-muted: #94A7C4;
-  --color-border: rgba(0, 212, 255, 0.18);
-  --shadow-glow: 0 18px 46px rgba(2, 8, 20, 0.38), 0 0 28px rgba(0, 212, 255, 0.08);
+  --color-bg: #F5F7FB;
+  --color-bg-elevated: #FFFFFF;
+  --color-panel: #FFFFFF;
+  --color-cyan: #2563EB;
+  --color-blue: #2563EB;
+  --color-violet: #7C3AED;
+  --color-teal: #0F766E;
+  --color-green: #16A34A;
+  --color-red: #DC2626;
+  --color-amber: #D97706;
+  --color-text: #172B4D;
+  --color-text-muted: #64748B;
+  --color-border: #E2E8F0;
+  --shadow-glow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.04);
 
   --radius-sm: 8px;
   --radius-md: 14px;
   --radius-lg: 22px;
 
-  --font-display: "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-display: Inter, "Segoe UI", Arial, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", monospace;
 
   --motion-fast: 160ms;

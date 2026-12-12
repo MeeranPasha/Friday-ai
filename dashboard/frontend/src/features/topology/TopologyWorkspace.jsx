@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -10,74 +10,67 @@ import "@xyflow/react/dist/style.css";
 import "../../styles/topology.css";
 import { useAuth } from "../../auth/AuthContext";
 
-async function requestJson(url, options) {
+const DEVICE_LIBRARY = [
+  ["ROUTER", "Router"],
+  ["SWITCH", "Layer 2 Switch"],
+  ["L3_SWITCH", "Layer 3 Switch"],
+  ["HUB", "Hub"],
+  ["BRIDGE", "Bridge"],
+  ["FIREWALL", "Firewall"],
+  ["IDS", "IDS"],
+  ["IPS", "IPS"],
+  ["HOST", "Desktop PC"],
+  ["LAPTOP", "Laptop"],
+  ["SERVER", "Server"],
+  ["WEB_SERVER", "Web Server"],
+  ["DNS_SERVER", "DNS Server"],
+  ["DHCP_SERVER", "DHCP Server"],
+  ["DATABASE_SERVER", "Database Server"],
+  ["ACCESS_POINT", "Wireless Access Point"],
+];
+
+const EMPTY_DEVICE = {
+  name: "",
+  ip_address: "",
+  subnet_mask: "",
+  default_gateway: "",
+  vlan_id: "",
+  interfaces: "",
+  static_routes: "",
+};
+
+async function requestJson(url, options = {}) {
   const response = await fetch(url, { credentials: "include", ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
   return data;
 }
 
-function CiscoIcon() {
-  return (
-    <svg viewBox="0 0 48 48" aria-hidden="true">
-      <circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" strokeWidth="2" />
-      <path d="M10 24h28M24 10v28" stroke="currentColor" strokeWidth="2" />
-      <circle cx="24" cy="24" r="5" fill="currentColor" />
-    </svg>
-  );
+function headers(csrfToken, json = false, expectedVersion = null) {
+  return {
+    "X-CSRF-Token": csrfToken,
+    ...(json ? { "Content-Type": "application/json" } : {}),
+    ...(expectedVersion ? { "If-Match": expectedVersion } : {}),
+  };
 }
 
-export default function TopologyWorkspace({ isAdmin }) {
-  const { csrfToken } = useAuth();
-  const [topology, setTopology] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [fileName, setFileName] = useState("");
-  const [packetTracer, setPacketTracer] = useState(null);
-  const fileRef = useRef(null);
+function nodePosition(device, index) {
+  const position = device.position || {};
+  if (position.x !== 0 || position.y !== 0) return position;
+  return { x: 90 + (index % 4) * 190, y: 80 + Math.floor(index / 4) * 140 };
+}
 
-  async function loadTopology() {
-    const data = await requestJson("/api/topology");
-    setTopology(data);
-    return data;
-  }
-
-  useEffect(() => {
-    loadTopology().catch((loadError) => setError(loadError.message));
-    refreshPacketTracer();
-  }, []);
-
-  async function refreshPacketTracer() {
-    try {
-      const data = await requestJson("/api/integrations/packet-tracer/status");
-      setPacketTracer(data.packet_tracer);
-    } catch (statusError) {
-      setError(statusError.message);
-    }
-  }
-
-  async function connectPacketTracer() {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await refreshPacketTracer();
-      setNotice("Cisco Packet Tracer connection status refreshed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const nodes = useMemo(() => (topology?.devices || []).map((device, index) => ({
+function mapNodes(devices) {
+  return devices.map((device, index) => ({
     id: device.device_id,
-    position: {
-      x: device.position?.x ?? (120 + ((index % 4) * 210)),
-      y: device.position?.y ?? (100 + (Math.floor(index / 4) * 180)),
-    },
+    position: nodePosition(device, index),
     data: {
+      databaseId: device.id,
+      name: device.name,
+      type: device.device_type,
+      status: device.status,
       label: (
-        <div className="cisco-topology-node">
+        <div className="topology-node-label">
           <strong>{device.name}</strong>
           <span>{device.device_type.replaceAll("_", " ")}</span>
           <small>{device.status}</small>
@@ -85,193 +78,594 @@ export default function TopologyWorkspace({ isAdmin }) {
       ),
     },
     className: `topology-node topology-node-${device.status.toLowerCase()}`,
-  })), [topology]);
+    type: "default",
+  }));
+}
 
-  const edges = useMemo(() => (topology?.links || []).map((link) => ({
+function mapEdges(links) {
+  return links.map((link) => ({
     id: String(link.id),
     source: link.source,
     target: link.target,
     label: link.source_interface && link.target_interface
       ? `${link.source_interface} — ${link.target_interface}`
-      : `Weight ${link.weight}`,
-    type: "straight",
+      : link.connection_type,
     markerEnd: { type: MarkerType.ArrowClosed },
+    className: `topology-edge topology-edge-${link.status.toLowerCase()}`,
     style: {
-      strokeWidth: link.status === "HEALTHY" ? 2 : 3,
-      stroke: link.status === "HEALTHY" ? "#00D4FF" : "#FF5268",
+      stroke: ["UNOBSERVED", "UNKNOWN"].includes(link.status) ? "#94a3b8"
+        : ["HEALTHY", "RECOVERED"].includes(link.status) ? "#2563eb" : "#dc2626",
+      strokeDasharray: ["UNOBSERVED", "UNKNOWN"].includes(link.status) ? "6 4" : undefined,
     },
-    animated: link.status === "RECOVERING",
-  })), [topology]);
+  }));
+}
 
-  async function openPacketTracer() {
+export default function TopologyWorkspace({ isAdmin }) {
+  const { csrfToken } = useAuth();
+  const flowRef = useRef(null);
+  const fileRef = useRef(null);
+  const [topology, setTopology] = useState(null);
+  const [snapshots, setSnapshots] = useState([]);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
+  const [nodes, setNodes] = useState([]);
+  const [edges, setEdges] = useState([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState("");
+  const [selectedLinkId, setSelectedLinkId] = useState("");
+  const [deviceForm, setDeviceForm] = useState(EMPTY_DEVICE);
+  const [linkForm, setLinkForm] = useState({ bandwidth: "", latency_ms: "", packet_loss: "" });
+  const [newDeviceType, setNewDeviceType] = useState(DEVICE_LIBRARY[0][0]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [warnings, setWarnings] = useState([]);
+
+  const loadTopology = useCallback(async () => {
+    const data = await requestJson("/api/topology");
+    setTopology(data);
+    setNodes(mapNodes(data.devices || []));
+    setEdges(mapEdges(data.links || []));
+    if (isAdmin) {
+      const saved = await requestJson("/api/topology/snapshots");
+      setSnapshots(saved.snapshots || []);
+    }
+    return data;
+  }, [isAdmin]);
+
+  useEffect(() => {
+    loadTopology().catch((loadError) => setError(loadError.message));
+  }, [loadTopology]);
+
+  const selectedDevice = useMemo(
+    () => topology?.devices?.find((device) => device.device_id === selectedDeviceId) || null,
+    [topology, selectedDeviceId],
+  );
+  const selectedLink = useMemo(
+    () => topology?.links?.find((link) => String(link.id) === selectedLinkId) || null,
+    [topology, selectedLinkId],
+  );
+  const selectedRoutes = useMemo(
+    () => topology?.routing_tables?.find((table) => table.device_id === selectedDeviceId)?.routes || [],
+    [topology, selectedDeviceId],
+  );
+
+  useEffect(() => {
+    const configuration = selectedDevice?.properties?.ip_configuration || {};
+    setDeviceForm(selectedDevice ? {
+      name: selectedDevice.name,
+      ip_address: selectedDevice.ip_address || "",
+      subnet_mask: configuration.subnet_mask || "",
+      default_gateway: configuration.default_gateway || "",
+      vlan_id: selectedDevice.properties?.vlan_id ?? "",
+      interfaces: (selectedDevice.properties?.interfaces || [])
+        .map((item) => [item.name, item.ip_address || ""].filter(Boolean).join(", "))
+        .filter(Boolean)
+        .join("\n"),
+      static_routes: (selectedDevice.properties?.static_routes || [])
+        .map((route) => [
+          route.destination_cidr,
+          route.next_hop_device_id,
+          route.metric ?? 1,
+          route.interface_id || "",
+        ].join(", "))
+        .join("\n"),
+    } : EMPTY_DEVICE);
+  }, [selectedDevice]);
+
+  useEffect(() => {
+    setLinkForm(selectedLink ? {
+      bandwidth: selectedLink.bandwidth || "",
+      latency_ms: selectedLink.latency_ms ?? "",
+      packet_loss: selectedLink.packet_loss ?? "",
+    } : { bandwidth: "", latency_ms: "", packet_loss: "" });
+  }, [selectedLink]);
+
+  const perform = useCallback(async (action, successMessage) => {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await requestJson("/api/integrations/packet_tracer/launch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify({ pkt_path: null }),
-      });
-      setNotice("Cisco Packet Tracer launch requested.");
-      await refreshPacketTracer();
-    } catch (launchError) {
-      setError(launchError.message);
+      await action();
+      await loadTopology();
+      setNotice(successMessage);
+    } catch (actionError) {
+      setError(actionError.message);
     } finally {
       setBusy(false);
     }
-  }
+  }, [loadTopology]);
 
-  async function importFile(event) {
+  const createDevice = (deviceType, position) => {
+    const title = DEVICE_LIBRARY.find(([type]) => type === deviceType)?.[1] || deviceType;
+    const deviceId = `${deviceType.toLowerCase().replaceAll("_", "-")}-${Date.now()}`;
+    return perform(async () => {
+      const result = await requestJson("/api/topology/devices", {
+        method: "POST",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({
+          device_id: deviceId,
+          name: `${title} ${((topology?.devices?.length || 0) + 1)}`,
+          device_type: deviceType,
+          position,
+          properties: {},
+        }),
+      });
+      setSelectedDeviceId(result.device.device_id);
+      setSelectedLinkId("");
+    }, `${title} added to the topology.`);
+  };
+
+  const onNodesChange = useCallback((changes) => {
+    setNodes((current) => changes.reduce((updated, change) => {
+      if (change.type === "remove") {
+        return updated.filter((node) => node.id !== change.id);
+      }
+      return updated.map((node) => {
+        if (node.id !== change.id) return node;
+        if (change.type === "position") {
+          return {
+            ...node,
+            position: change.position || node.position,
+            dragging: change.dragging ?? node.dragging,
+          };
+        }
+        if (change.type === "select") return { ...node, selected: change.selected };
+        return node;
+      });
+    }, current));
+  }, []);
+
+  const onEdgesChange = useCallback((changes) => {
+    setEdges((current) => changes.reduce((updated, change) => {
+      if (change.type === "remove") {
+        return updated.filter((edge) => edge.id !== change.id);
+      }
+      if (change.type === "select") {
+        return updated.map((edge) => edge.id === change.id
+          ? { ...edge, selected: change.selected }
+          : edge);
+      }
+      return updated;
+    }, current));
+  }, []);
+
+  const onConnect = useCallback((connection) => {
+    if (!isAdmin || !connection.source || !connection.target) return;
+    perform(async () => {
+      await requestJson("/api/topology/links", {
+        method: "POST",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({ source: connection.source, target: connection.target }),
+      });
+    }, "Connection added.");
+  }, [csrfToken, isAdmin, perform, topology?.version]);
+
+  const onNodeDragStop = useCallback((_, node) => {
+    if (!isAdmin) return;
+    const device = topology?.devices?.find((item) => item.device_id === node.id);
+    if (!device) return;
+    perform(async () => {
+      await requestJson(`/api/topology/devices/${device.id}`, {
+        method: "PATCH",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({ position: node.position }),
+      });
+    }, "Device position saved.");
+  }, [csrfToken, isAdmin, perform, topology]);
+
+  const saveDevice = (event) => {
+    event.preventDefault();
+    if (!selectedDevice) return;
+    const staticRoutes = deviceForm.static_routes
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [destination_cidr, next_hop_device_id, metric = "1", interface_id = ""] =
+          line.split(",").map((part) => part.trim());
+        return {
+          destination_cidr,
+          next_hop_device_id,
+          metric: Number(metric),
+          ...(interface_id ? { interface_id } : {}),
+        };
+      });
+    const properties = {
+      ...(selectedDevice.properties || {}),
+      ip_configuration: {
+        subnet_mask: deviceForm.subnet_mask.trim(),
+        default_gateway: deviceForm.default_gateway.trim(),
+      },
+    };
+    if (staticRoutes.length) properties.static_routes = staticRoutes;
+    else delete properties.static_routes;
+    const existingInterfaces = new Map(
+      (selectedDevice.properties?.interfaces || [])
+        .map((item) => [item.name?.toLowerCase(), item]),
+    );
+    const interfaces = deviceForm.interfaces
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, ip_address = ""] = line.split(",").map((part) => part.trim());
+        const item = { ...(existingInterfaces.get(name.toLowerCase()) || {}), name };
+        if (ip_address) item.ip_address = ip_address;
+        else delete item.ip_address;
+        return item;
+      });
+    properties.interfaces = interfaces;
+    if (deviceForm.vlan_id === "") delete properties.vlan_id;
+    else properties.vlan_id = Number(deviceForm.vlan_id);
+    perform(async () => {
+      await requestJson(`/api/topology/devices/${selectedDevice.id}`, {
+        method: "PATCH",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({
+          name: deviceForm.name.trim(),
+          ip_address: deviceForm.ip_address.trim() || null,
+          properties,
+        }),
+      });
+    }, "Device configuration saved.");
+  };
+
+  const saveLink = (event) => {
+    event.preventDefault();
+    if (!selectedLink) return;
+    perform(async () => {
+      await requestJson(`/api/topology/links/${selectedLink.id}`, {
+        method: "PATCH",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({
+          bandwidth: linkForm.bandwidth.trim() || null,
+          latency_ms: linkForm.latency_ms === "" ? null : Number(linkForm.latency_ms),
+          packet_loss: linkForm.packet_loss === "" ? null : Number(linkForm.packet_loss),
+        }),
+      });
+    }, "Connection properties saved.");
+  };
+
+  const importTopology = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setBusy(true);
     setError("");
     setNotice("");
-    setFileName(file.name);
+    setWarnings([]);
     try {
-      const lowerName = file.name.toLowerCase();
-
-      if (lowerName.endsWith(".pkt")) {
-        const form = new FormData();
-        form.append("file", file);
-        const result = await requestJson("/api/integrations/packet-tracer/upload", {
-          method: "POST",
-          headers: { "X-CSRF-Token": csrfToken },
-          body: form,
-        });
-        setNotice(result.message);
-        await refreshPacketTracer();
-      } else if (lowerName.endsWith(".json")) {
-        const payload = JSON.parse(await file.text());
-        const result = await requestJson("/api/integrations/packet-tracer/import", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-          body: JSON.stringify(payload),
-        });
-        setNotice(`Imported ${result.topology.device_count} devices and ${result.topology.link_count} connections.`);
-        await loadTopology();
-        await refreshPacketTracer();
-      } else {
-        throw new Error("Choose a Cisco .pkt file or a structured .json topology export.");
-      }
+      const payload = JSON.parse(await file.text());
+      const result = await requestJson("/api/topology/import", {
+        method: "POST",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify(payload),
+      });
+      setWarnings(result.warnings || []);
+      setSelectedDeviceId("");
+      setSelectedLinkId("");
+      await loadTopology();
+      setNotice(`Loaded ${result.topology.device_count} devices and ${result.topology.link_count} links. Imported health remains unobserved.`);
     } catch (importError) {
-      setError(importError.message);
+      setError(importError instanceof SyntaxError ? "Topology file is not valid JSON." : importError.message);
     } finally {
       setBusy(false);
-      if (fileRef.current) fileRef.current.value = "";
+      event.target.value = "";
     }
-  }
+  };
 
-  async function clearTopology() {
-    if (!window.confirm("Clear the imported FRIDAY topology? This removes devices and links only.")) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
+  const saveSnapshot = () => {
+    const name = window.prompt("Name this topology snapshot:");
+    if (!name?.trim()) return;
+    perform(async () => {
+      const result = await requestJson("/api/topology/snapshots", {
+        method: "POST",
+        headers: headers(csrfToken, true),
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      setSelectedSnapshotId(String(result.snapshot.id));
+    }, "Topology snapshot saved.");
+  };
+
+  const restoreSnapshot = () => {
+    if (!selectedSnapshotId) return;
+    const snapshot = snapshots.find((item) => String(item.id) === selectedSnapshotId);
+    if (!snapshot || !window.confirm(`Load snapshot "${snapshot.name}" and replace the current topology?`)) return;
+    perform(async () => {
+      await requestJson(`/api/topology/snapshots/${snapshot.id}/load`, {
+        method: "POST",
+        headers: headers(csrfToken, false, topology?.version),
+      });
+      setSelectedDeviceId("");
+      setSelectedLinkId("");
+    }, "Topology snapshot loaded.");
+  };
+
+  const resetTopology = () => {
+    if (!window.confirm("Remove all devices and links from this network?")) return;
+    perform(async () => {
       await requestJson("/api/topology/reset", {
         method: "POST",
-        headers: { "X-CSRF-Token": csrfToken },
+        headers: headers(csrfToken, false, topology?.version),
       });
-      setNotice("Topology cleared.");
-      await loadTopology();
-    } catch (clearError) {
-      setError(clearError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
+      setSelectedDeviceId("");
+      setSelectedLinkId("");
+    }, "Topology cleared.");
+  };
+
+  const onDrop = (event) => {
+    event.preventDefault();
+    if (!isAdmin) return;
+    const deviceType = event.dataTransfer.getData("application/friday-device");
+    if (!DEVICE_LIBRARY.some(([type]) => type === deviceType)) return;
+    const position = flowRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    if (position) createDevice(deviceType, position);
+  };
 
   return (
-    <section className="topology-workspace cisco-topology-workspace">
-      <header className="topology-toolbar cisco-topology-toolbar">
+    <section className="topology-workspace">
+      <header className="topology-toolbar">
         <div>
-          <p className="dashboard-kicker">CISCO PACKET TRACER / NETWORK TOPOLOGY</p>
+          <p className="dashboard-kicker">NETWORK DESIGN</p>
           <h2>Network Topology</h2>
-          <p>Build networks in Cisco Packet Tracer, then open or import the topology here.</p>
+          <p className="topology-simulation-help">
+            Build and edit the persisted FRIDAY network graph. Imported component health is unknown until observed.
+          </p>
         </div>
         {isAdmin && (
-          <div className="topology-toolbar-actions cisco-topology-actions">
-            <button type="button" onClick={connectPacketTracer} disabled={busy}>
-              Connect to Packet Tracer
-            </button>
-            <button type="button" onClick={openPacketTracer} disabled={busy}>
-              Open Cisco Packet Tracer
-            </button>
-            <label className="cisco-import-button" htmlFor="cisco-file-import">
-              Import Cisco file
-            </label>
+          <div className="topology-toolbar-actions">
+            <label className="topology-button" htmlFor="topology-json-import">Import topology JSON</label>
             <input
               ref={fileRef}
-              id="cisco-file-import"
+              id="topology-json-import"
               className="visually-hidden"
               type="file"
-              accept=".pkt,.json,application/json"
-              onChange={importFile}
+              accept=".json,application/json"
+              onChange={importTopology}
               disabled={busy}
             />
+            <button type="button" onClick={saveSnapshot} disabled={busy}>Save snapshot</button>
+            <label className="topology-snapshot-picker">
+              <span className="visually-hidden">Saved topology snapshot</span>
+              <select
+                value={selectedSnapshotId}
+                onChange={(event) => setSelectedSnapshotId(event.target.value)}
+                disabled={busy || snapshots.length === 0}
+                aria-label="Saved topology snapshot"
+              >
+                <option value="">Choose snapshot</option>
+                {snapshots.map((snapshot) => (
+                  <option key={snapshot.id} value={snapshot.id}>
+                    {snapshot.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" onClick={restoreSnapshot} disabled={busy || !selectedSnapshotId}>
+              Load snapshot
+            </button>
             {topology?.devices?.length > 0 && (
-              <button type="button" className="danger-button" onClick={clearTopology} disabled={busy}>
-                Clear topology
+              <button type="button" className="danger-button" onClick={resetTopology} disabled={busy}>
+                Clear network
               </button>
             )}
           </div>
         )}
       </header>
 
-      {packetTracer && (
-        <div className="cisco-connection-panel" role="status">
-          <span><b>Status</b>{packetTracer.integration_status}</span>
-          <span><b>Version</b>{packetTracer.installed_version || "Unknown"}</span>
-          <span><b>Executable</b>{packetTracer.executable || "Not detected"}</span>
-          <span><b>Running</b>{packetTracer.running ? "YES" : "NO"}</span>
-          <span><b>Topology</b>{packetTracer.topology_loaded ? "LOADED" : packetTracer.connection?.topology_format || "NOT LOADED"}</span>
-          <span><b>Devices / Links</b>{packetTracer.connection?.device_count ?? 0} / {packetTracer.connection?.link_count ?? 0}</span>
+      {error && <div className="topology-message topology-error" role="alert">{error}</div>}
+      {notice && <div className="topology-message" role="status">{notice}</div>}
+      {warnings.length > 0 && (
+        <div className="topology-message topology-import-warnings" role="status">
+          <strong>Import notes</strong>
+          <ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul>
         </div>
       )}
 
-      {error && <div className="topology-message topology-error" role="alert">{error}</div>}
-      {notice && <div className="topology-message" role="status">{notice}</div>}
-      {fileName && <div className="topology-file-name">Selected file: {fileName}</div>}
-
-      <article className="topology-canvas-panel cisco-topology-canvas" aria-label="Cisco network topology">
-        {topology === null ? (
-          <div className="topology-loading" role="status">Loading topology state…</div>
-        ) : topology.devices.length === 0 ? (
-          <div className="topology-empty-state cisco-empty-state">
-            <div className="topology-empty-icon"><CiscoIcon /></div>
-            <strong>No network topology imported</strong>
-            <span>Open Cisco Packet Tracer to build the network or import a saved Cisco file.</span>
-            {isAdmin && (
-              <div className="cisco-empty-actions">
-                <button type="button" onClick={openPacketTracer} disabled={busy}>
-                  Open Cisco Packet Tracer
-                </button>
-                <label htmlFor="cisco-file-import">Import Cisco file</label>
-              </div>
-            )}
+      <div className="topology-layout">
+        <aside className="topology-library" aria-label="Device library">
+          <h3>Device library</h3>
+          <p className="topology-help">Drag a device onto the canvas.</p>
+          <div className="topology-library-grid">
+            {DEVICE_LIBRARY.map(([type, label]) => (
+              <button
+                type="button"
+                key={type}
+                draggable={isAdmin}
+                disabled={!isAdmin || busy}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData("application/friday-device", type);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+                onClick={() => createDevice(type, {
+                  x: 90 + ((topology?.devices?.length || 0) % 4) * 190,
+                  y: 80 + Math.floor((topology?.devices?.length || 0) / 4) * 140,
+                })}
+              >
+                <span aria-hidden="true">{label.slice(0, 2).toUpperCase()}</span>
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
-        ) : (
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            fitView
-            nodesDraggable={false}
-            nodesConnectable={false}
-            elementsSelectable
-          >
-            <Background gap={24} size={1} />
-            <Controls showInteractive={false} />
-            <MiniMap pannable zoomable />
-          </ReactFlow>
-        )}
-      </article>
+          {!isAdmin && <p className="topology-help">Editing requires administrator access.</p>}
+        </aside>
+
+        <article className="topology-canvas-panel" aria-label="Interactive network topology">
+          {topology === null ? (
+            <div className="topology-loading" role="status">Loading topology…</div>
+          ) : (
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onInit={(instance) => { flowRef.current = instance; }}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onNodeClick={(_, node) => {
+                setSelectedDeviceId(node.id);
+                setSelectedLinkId("");
+              }}
+              onEdgeClick={(_, edge) => {
+                setSelectedLinkId(edge.id);
+                setSelectedDeviceId("");
+              }}
+              onNodeDragStop={onNodeDragStop}
+              onDrop={onDrop}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }}
+              nodesDraggable={isAdmin}
+              nodesConnectable={isAdmin}
+              elementsSelectable
+              deleteKeyCode={null}
+              fitView
+            >
+              <Background gap={24} size={1} />
+              <Controls showInteractive={false} />
+              <MiniMap pannable zoomable />
+            </ReactFlow>
+          )}
+        </article>
+
+        <aside className="topology-control-panel" aria-label="Topology properties">
+          {selectedDevice ? (
+            <section className="topology-control-section">
+              <h3>Device properties</h3>
+              <p className="topology-detail-meta">{selectedDevice.device_type.replaceAll("_", " ")} · {selectedDevice.status}</p>
+              <form className="topology-form" onSubmit={saveDevice}>
+                <label htmlFor="device-name">Name</label>
+                <input id="device-name" value={deviceForm.name} onChange={(event) => setDeviceForm({ ...deviceForm, name: event.target.value })} disabled={!isAdmin || busy} maxLength={120} required />
+                <label htmlFor="device-ip">IP address</label>
+                <input id="device-ip" value={deviceForm.ip_address} onChange={(event) => setDeviceForm({ ...deviceForm, ip_address: event.target.value })} disabled={!isAdmin || busy} placeholder="192.0.2.10/24" />
+                <label htmlFor="device-subnet">Subnet mask / prefix</label>
+                <input id="device-subnet" value={deviceForm.subnet_mask} onChange={(event) => setDeviceForm({ ...deviceForm, subnet_mask: event.target.value })} disabled={!isAdmin || busy} placeholder="255.255.255.0 or /24" />
+                <label htmlFor="device-gateway">Default gateway</label>
+                <input id="device-gateway" value={deviceForm.default_gateway} onChange={(event) => setDeviceForm({ ...deviceForm, default_gateway: event.target.value })} disabled={!isAdmin || busy} placeholder="192.0.2.1" />
+                <label htmlFor="device-vlan">VLAN ID</label>
+                <input id="device-vlan" type="number" min="1" max="4094" value={deviceForm.vlan_id} onChange={(event) => setDeviceForm({ ...deviceForm, vlan_id: event.target.value })} disabled={!isAdmin || busy} placeholder="Optional" />
+                <label htmlFor="device-interfaces">Interfaces</label>
+                <textarea id="device-interfaces" value={deviceForm.interfaces} onChange={(event) => setDeviceForm({ ...deviceForm, interfaces: event.target.value })} disabled={!isAdmin || busy} placeholder={"eth0, 192.0.2.10/24\neth1"} rows={2} />
+                <small className="topology-help">One per line: interface name, optional IP address/prefix.</small>
+                <label htmlFor="device-static-routes">Static routes</label>
+                <textarea
+                  id="device-static-routes"
+                  value={deviceForm.static_routes}
+                  onChange={(event) => setDeviceForm({ ...deviceForm, static_routes: event.target.value })}
+                  disabled={!isAdmin || busy}
+                  placeholder={"192.0.2.0/24, router-1, 10, eth0\n0.0.0.0/0, router-1, 100"}
+                  rows={3}
+                />
+                <small className="topology-help">One per line: destination CIDR, next-hop device ID, metric, optional interface ID.</small>
+                {isAdmin && <button type="submit" disabled={busy}>Save device</button>}
+              </form>
+              <div className="topology-routing-table">
+                <h4>Routing table</h4>
+                {selectedRoutes.length ? (
+                  <ul>
+                    {selectedRoutes.map((route) => (
+                      <li key={`${route.type}-${route.destination_cidr}-${route.next_hop_device_id || "local"}`}>
+                        <strong>{route.destination_cidr}</strong>
+                        <span>{route.type} · via {route.next_hop_device_id || route.next_hop_ip || "direct"} · metric {route.metric}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="topology-help">No configured routes for this device.</p>}
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!window.confirm(`Remove ${selectedDevice.name} and its connections?`)) return;
+                    perform(async () => {
+                      await requestJson(`/api/topology/devices/${selectedDevice.id}`, {
+                        method: "DELETE",
+                        headers: headers(csrfToken, false, topology?.version),
+                      });
+                      setSelectedDeviceId("");
+                    }, "Device removed.");
+                  }}
+                >
+                  Remove device
+                </button>
+              )}
+            </section>
+          ) : selectedLink ? (
+            <section className="topology-control-section">
+              <h3>Connection properties</h3>
+              <p className="topology-detail-meta">{selectedLink.source} ↔ {selectedLink.target} · {selectedLink.status}</p>
+              <form className="topology-form" onSubmit={saveLink}>
+                <label htmlFor="link-bandwidth">Bandwidth</label>
+                <input id="link-bandwidth" value={linkForm.bandwidth} onChange={(event) => setLinkForm({ ...linkForm, bandwidth: event.target.value })} disabled={!isAdmin || busy} placeholder="1 Gbps" />
+                <label htmlFor="link-latency">Latency (ms)</label>
+                <input id="link-latency" type="number" min="0" step="any" value={linkForm.latency_ms} onChange={(event) => setLinkForm({ ...linkForm, latency_ms: event.target.value })} disabled={!isAdmin || busy} />
+                <label htmlFor="link-loss">Packet loss (%)</label>
+                <input id="link-loss" type="number" min="0" max="100" step="any" value={linkForm.packet_loss} onChange={(event) => setLinkForm({ ...linkForm, packet_loss: event.target.value })} disabled={!isAdmin || busy} />
+                {isAdmin && <button type="submit" disabled={busy}>Save connection</button>}
+              </form>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => {
+                    perform(async () => {
+                      await requestJson(`/api/topology/links/${selectedLink.id}`, {
+                        method: "DELETE",
+                        headers: headers(csrfToken, false, topology?.version),
+                      });
+                      setSelectedLinkId("");
+                    }, "Connection removed.");
+                  }}
+                >
+                  Remove connection
+                </button>
+              )}
+            </section>
+          ) : (
+            <section className="topology-control-section">
+              <h3>Topology details</h3>
+              <p className="topology-help">
+                {topology?.devices?.length
+                  ? "Select a device or connection to edit its properties. Connect devices by dragging between their handles."
+                  : "Drag a device from the library onto the canvas to create a network."}
+              </p>
+              <dl className="topology-details">
+                <div><dt>Devices</dt><dd>{topology?.devices?.length ?? "—"}</dd></div>
+                <div><dt>Connections</dt><dd>{topology?.links?.length ?? "—"}</dd></div>
+                <div><dt>Engine</dt><dd>NetworkX</dd></div>
+                <div><dt>Simulation</dt><dd>Not running</dd></div>
+              </dl>
+            </section>
+          )}
+        </aside>
+      </div>
 
       <div className="topology-statusbar" role="status">
         <span>{topology?.devices?.length ?? "—"} Devices</span>
         <span>{topology?.links?.length ?? "—"} Connections</span>
-        <span>Topology source: {topology?.mode === "PACKET_TRACER" ? "Cisco Packet Tracer" : "NetworkX"}</span>
-        <span>Network: {topology === null ? "UNAVAILABLE" : topology.devices.length ? "CONFIGURED" : "EMPTY"}</span>
+        <span>Mode: {topology?.mode || "SIMULATION"}</span>
+        <span>Topology: {topology === null ? "UNAVAILABLE" : topology.devices.length ? "CONFIGURED" : "EMPTY"}</span>
       </div>
     </section>
   );

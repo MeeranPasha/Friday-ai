@@ -1,4 +1,4 @@
-import io
+import pytest
 
 from flask import current_app
 from sqlalchemy import delete, select
@@ -18,9 +18,7 @@ from src.app.models import (
     SystemSetting,
     TrafficObservation,
     TopologySnapshot,
-    PacketTracerConnection,
 )
-from src.app.integrations.packet_tracer import PacketTracerAdapter
 
 
 def clear_operational_records():
@@ -47,7 +45,7 @@ def clear_operational_records():
 def test_admin_can_reset_topology(client):
     headers = login_as(client, "admin")
     response = client.post("/api/topology/reset", headers=headers)
-    assert response.status_code == 200
+    assert response.status_code == 200, response.json
     assert response.json["devices"] == 0
     topology = client.get("/api/topology")
     assert topology.status_code == 200
@@ -65,160 +63,272 @@ def login_as(client, username):
     return {"X-CSRF-Token": response.json["csrf_token"]}
 
 
-def test_packet_tracer_adapter_normalizes_verified_structured_topology():
-    normalized = PacketTracerAdapter().normalize({
+def test_topology_import_normalizes_without_inventing_health():
+    from src.app.network.topology_import import normalize_topology
+
+    normalized = normalize_topology({
         "devices": [
-            {"id": "r1", "name": "Router 1", "type": "ROUTER", "ip_address": "10.0.0.1"},
+            {
+                "id": "r1",
+                "name": "Router 1",
+                "type": "ROUTER",
+                "ip_address": "10.0.0.1/24",
+                "attributes": {"site": "lab"},
+            },
             {"id": "pc1", "name": "PC 1", "type": "HOST", "ip_address": "10.0.0.10"},
         ],
-        "links": [
-            {"source": "r1", "target": "pc1", "weight": 2, "connection_type": "ETHERNET"},
-        ],
+        "links": [{"source": "r1", "target": "pc1", "weight": 2}],
     })
+
     assert normalized["devices"][0]["device_id"] == "r1"
-    assert normalized["devices"][0]["properties"]["source"] == "CISCO_PACKET_TRACER"
+    assert normalized["devices"][0]["status"] == "UNOBSERVED"
+    assert normalized["devices"][0]["properties"]["attributes"]["site"] == "lab"
     assert normalized["links"][0]["source_id"] == "r1"
-    assert normalized["links"][0]["target_id"] == "pc1"
+    assert normalized["links"][0]["status"] == "UNOBSERVED"
+    assert normalized["warnings"] == []
 
 
-def test_packet_tracer_adapter_rejects_invalid_topology():
-    try:
-        PacketTracerAdapter().normalize({
-            "devices": [{"id": "r1", "name": "Router", "type": "ROUTER"}],
-            "links": [{"source": "r1", "target": "missing", "weight": 1}],
+def test_topology_import_rejects_invalid_addresses_and_link_endpoints():
+    from src.app.network.topology_import import normalize_topology
+
+    with pytest.raises(ValueError, match="invalid IP address"):
+        normalize_topology({
+            "devices": [{"id": "r1", "type": "ROUTER", "ip_address": "999.1.1.1"}],
+            "links": [],
         })
-    except ValueError as error:
-        assert "Link endpoint" in str(error)
-    else:
-        raise AssertionError("Invalid Packet Tracer topology was accepted")
+    with pytest.raises(ValueError, match="endpoint IDs"):
+        normalize_topology({
+            "devices": [{"id": "r1", "type": "ROUTER"}],
+            "links": [{"source": "r1", "target": "missing"}],
+        })
 
 
-def test_packet_tracer_status_is_honest_about_direct_api_support(client):
-    headers = login_as(client, "admin")
-    response = client.get("/api/integrations/packet-tracer/status", headers=headers)
-    assert response.status_code == 200
-    status = response.json["packet_tracer"]
-    assert status["direct_api_supported"] is False
-    assert status["direct_pkt_parsing_supported"] is False
-    assert status["topology_import_supported"] is True
-
-
-def test_packet_tracer_status_persists_actual_detection_state(client):
-    headers = login_as(client, "admin")
-    response = client.get("/api/integrations/packet-tracer/status", headers=headers)
-    assert response.status_code == 200
-    status = response.json["packet_tracer"]
-    assert status["connection_status"] in (
-        "PACKET_TRACER_NOT_INSTALLED",
-        "PACKET_TRACER_DETECTED",
-        "PACKET_TRACER_RUNNING",
-    )
-    assert "executable_found" in status
-    assert "running" in status
-    assert "bundled_project_count" in status
-    with client.application.app_context():
-        record = db.session.scalar(
-            select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1)
-        )
-        assert record is not None
-        assert record.last_checked_at is not None
-
-
-def test_admin_can_import_packet_tracer_json_topology(client):
+def test_device_configuration_validates_subnet_gateway_vlan_interfaces_and_duplicate_ip(client):
     headers = login_as(client, "admin")
     response = client.post(
-        "/api/integrations/packet-tracer/import",
+        "/api/topology/devices",
         headers=headers,
         json={
-            "devices": [
-                {"device_id": "r1", "name": "Router 1", "device_type": "ROUTER", "ip_address": "10.0.0.1"},
-                {"device_id": "r2", "name": "Router 2", "device_type": "ROUTER", "ip_address": "10.0.0.2"},
-            ],
-            "links": [
-                {"source": "r1", "target": "r2", "weight": 1, "connection_type": "ETHERNET"},
-            ],
+            "device_id": "configured-host",
+            "name": "Configured Host",
+            "device_type": "HOST",
+            "ip_address": "192.0.2.10/24",
+            "properties": {
+                "ip_configuration": {
+                    "subnet_mask": "255.255.255.0",
+                    "default_gateway": "192.0.2.1",
+                },
+                "vlan_id": 120,
+                "interfaces": [{"name": "eth0", "ip_address": "192.0.2.10/24"}],
+            },
         },
     )
-    assert response.status_code == 201
-    assert response.json["topology"]["mode"] == "PACKET_TRACER"
-    topology = client.get("/api/topology")
-    assert topology.status_code == 200
-    assert topology.json["mode"] == "PACKET_TRACER"
-    assert len(topology.json["devices"]) == 2
-    assert len(topology.json["links"]) == 1
-    status = client.get("/api/integrations/packet-tracer/status", headers=headers)
-    assert status.status_code == 200
-    assert status.json["packet_tracer"]["integration_status"] == "INTEGRATION_READY"
+    assert response.status_code == 201, response.json
 
-
-def test_analyst_cannot_import_packet_tracer_topology(client):
-    headers = login_as(client, "analyst")
-    response = client.post(
-        "/api/integrations/packet-tracer/import",
+    invalid_gateway = client.post(
+        "/api/topology/devices",
         headers=headers,
-        json={"devices": [], "links": []},
+        json={
+            "device_id": "invalid-gateway",
+            "name": "Invalid Gateway",
+            "device_type": "HOST",
+            "ip_address": "192.0.2.20/24",
+            "properties": {
+                "ip_configuration": {"default_gateway": "192.0.3.1"},
+            },
+        },
     )
-    assert response.status_code == 403
+    assert invalid_gateway.status_code == 400
+    assert "same subnet" in invalid_gateway.json["error"]
+
+    duplicate_ip = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={
+            "device_id": "duplicate-host",
+            "name": "Duplicate Host",
+            "device_type": "HOST",
+            "ip_address": "192.0.2.10",
+        },
+    )
+    assert duplicate_ip.status_code == 409
+    assert "already assigned" in duplicate_ip.json["error"]
+
+    duplicate_interface_ip = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={
+            "device_id": "duplicate-interface",
+            "name": "Duplicate Interface",
+            "device_type": "HOST",
+            "ip_address": "192.0.2.11/24",
+            "properties": {
+                "interfaces": [{"name": "eth0", "ip_address": "192.0.2.10/24"}],
+            },
+        },
+    )
+    assert duplicate_interface_ip.status_code == 409
+    assert "already assigned" in duplicate_interface_ip.json["error"]
 
 
-def test_packet_tracer_file_upload_rejects_non_pkt_files(client):
+def test_static_route_uses_longest_prefix_and_packet_simulation_follows_next_hop(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        host = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        )
+        destination = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        host.ip_address = "192.0.2.1/24"
+        destination.ip_address = "192.0.2.2/24"
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "s1")
+        ).ip_address = "192.0.2.3/24"
+        host_id = host.id
+        properties = dict(host.properties or {})
+        properties["ip_configuration"] = {"default_gateway": "192.0.2.3"}
+        properties["static_routes"] = [{
+            "destination_cidr": "192.0.2.2/32",
+            "next_hop_device_id": "s3",
+            "metric": 5,
+            "interface_id": "eth0",
+        }, {
+            "destination_cidr": "192.0.2.2/32",
+            "next_hop_device_id": "s2",
+            "metric": 20,
+        }]
+        db.session.commit()
+
+    updated = client.patch(
+        f"/api/topology/devices/{host_id}",
+        headers=headers,
+        json={"properties": properties},
+    )
+    assert updated.status_code == 200
+    table_response = client.get("/api/routing/tables", headers=headers)
+    assert table_response.status_code == 200
+    host_table = next(
+        table["routes"]
+        for table in table_response.json["tables"]
+        if table["device_id"] == "h1"
+    )
+    assert {route["type"] for route in host_table} == {"CONNECTED", "DEFAULT", "STATIC"}
+    default_route = next(route for route in host_table if route["type"] == "DEFAULT")
+    assert default_route["next_hop_device_id"] == "s1"
+
+    simulation = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={"source_device_id": "h1", "destination_device_id": "h2"},
+    )
+    assert simulation.status_code == 201
+    packet = simulation.json["packets"][0]
+    assert packet["status"] == "SUCCESS"
+    assert packet["selected_route"] == ["h1", "s1", "s3", "s4", "h2"]
+    route_lookup = next(
+        event for event in packet["events"] if event["event_type"] == "ROUTE_LOOKUP"
+    )
+    decision = route_lookup["details"]["routing_decision"]
+    assert decision["destination_cidr"] == "192.0.2.2/32"
+    assert decision["next_hop_device_id"] == "s3"
+    assert decision["metric"] == 5
+
+
+def test_stale_topology_version_is_rejected_without_overwriting_latest_state(client):
+    headers = login_as(client, "admin")
+    current_version = client.get("/api/topology").json["version"]
+    headers["If-Match"] = current_version
+    first = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "versioned-1", "name": "Versioned 1", "device_type": "HOST"},
+    )
+    assert first.status_code == 201
+
+    stale = client.post(
+        "/api/topology/devices",
+        headers=headers,
+        json={"device_id": "versioned-2", "name": "Versioned 2", "device_type": "HOST"},
+    )
+    assert stale.status_code == 409
+    assert "Topology changed" in stale.json["error"]
+    assert client.get("/api/topology").json["version"] == stale.json["version"]
+
+
+def test_admin_can_import_neutral_json_topology(client):
     headers = login_as(client, "admin")
     response = client.post(
-        "/api/integrations/packet-tracer/upload",
-        headers=headers,
-        data={"file": (io.BytesIO(b"{}"), "topology.json")},
-        content_type="multipart/form-data",
-    )
-    assert response.status_code == 400
-
-
-def test_packet_tracer_manual_disconnect_and_restore_use_shared_engine(client):
-    headers = login_as(client, "admin")
-    imported = client.post(
-        "/api/integrations/packet-tracer/import",
+        "/api/topology/import",
         headers=headers,
         json={
             "devices": [
                 {"device_id": "r1", "name": "Router 1", "device_type": "ROUTER"},
                 {"device_id": "r2", "name": "Router 2", "device_type": "ROUTER"},
             ],
+            "links": [{"source": "r1", "target": "r2", "weight": 1}],
+        },
+    )
+    assert response.status_code == 201, response.json
+    assert response.json["topology"]["mode"] == "SIMULATION"
+    topology = client.get("/api/topology")
+    assert topology.status_code == 200
+    assert topology.json["mode"] == "SIMULATION"
+    assert len(topology.json["devices"]) == 2
+    assert len(topology.json["links"]) == 1
+    assert all(device["status"] == "UNOBSERVED" for device in topology.json["devices"])
+    assert topology.json["links"][0]["status"] == "UNOBSERVED"
+    observations = client.application.extensions["friday_monitoring"].check_once()
+    assert all(item["status"] == "UNKNOWN" for item in observations)
+    health = client.get("/api/network/health").json["network_health"]
+    assert health["status"] == "UNKNOWN"
+    assert health["connectivity_verified"] is False
+
+
+def test_analyst_cannot_import_topology_and_external_simulator_routes_are_absent(client):
+    headers = login_as(client, "analyst")
+    response = client.post(
+        "/api/topology/import",
+        headers=headers,
+        json={"devices": [], "links": []},
+    )
+    assert response.status_code == 403
+    assert all("/integrations/" not in rule.rule for rule in client.application.url_map.iter_rules())
+
+
+def test_imported_topology_uses_native_failure_pipeline(client):
+    headers = login_as(client, "admin")
+    imported = client.post(
+        "/api/topology/import",
+        headers=headers,
+        json={
+            "devices": [
+                {"device_id": name, "name": name, "device_type": "ROUTER"}
+                for name in ("r1", "r2", "r3")
+            ],
             "links": [
-                {"source": "r1", "target": "r2", "weight": 1},
+                {"source": "r1", "target": "r2"},
+                {"source": "r2", "target": "r3"},
+                {"source": "r1", "target": "r3"},
             ],
         },
     )
     assert imported.status_code == 201
-    link_id = client.get("/api/topology").json["links"][0]["id"]
-
-    disconnected = client.post(
-        "/api/integrations/packet_tracer/events",
-        headers=headers,
-        json={
-            "component_type": "LINK",
-            "component_id": "r1-r2",
-            "link_id": link_id,
-            "action": "DISCONNECT",
-        },
-    )
-    assert disconnected.status_code == 200
     with client.application.app_context():
-        link = db.session.get(NetworkLink, link_id)
-        assert link.status == "FAILURE_CONFIRMED"
+        link = db.session.scalar(select(NetworkLink).where(
+            NetworkLink.source_id == "r1",
+            NetworkLink.target_id == "r3",
+        ))
+        link_id = link.id
 
-    restored = client.post(
-        "/api/integrations/packet_tracer/events",
+    failure = client.post(
+        "/api/simulation/failure",
         headers=headers,
-        json={
-            "component_type": "LINK",
-            "component_id": "r1-r2",
-            "link_id": link_id,
-            "action": "RESTORE",
-        },
+        json={"component_type": "LINK", "link_id": link_id},
     )
-    assert restored.status_code == 200
-    with client.application.app_context():
-        link = db.session.get(NetworkLink, link_id)
-        assert link.status == "HEALTHY"
+    assert failure.status_code == 201, failure.json
+    assert failure.json["incident"]["affected_component_id"] == "r1-r3"
+    assert failure.json["incident"]["backup_route"]
 
 
 def test_network_engine_is_initialized_from_seeded_topology(app):
@@ -268,7 +378,7 @@ def test_empty_operational_state_is_query_backed_and_survives_relogin(client):
     assert metrics["open_alerts"] == 0
     assert metrics["detected_anomalies"] == 0
     assert metrics["successful_recoveries"] == 0
-    assert metrics["packet_event_count"] == 0
+    assert metrics["packet_count_observations"] == 0
     assert metrics["traffic_observation_count"] == 0
     assert dashboard.json["system"]["network_health"] == "UNKNOWN"
 
@@ -363,6 +473,14 @@ def test_successful_recovery_requires_a_persisted_successful_verification(client
 
 def test_network_health_reflects_recovery_and_requires_live_monitoring(app, client, monkeypatch):
     headers = login_as(client, "admin")
+    with app.app_context():
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        ).ip_address = "192.0.2.1/24"
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        ).ip_address = "192.0.2.2/24"
+        db.session.commit()
     initial = client.get("/api/network/health")
     assert initial.status_code == 200
     assert initial.json["network_health"]["status"] == "UNKNOWN"
@@ -559,6 +677,13 @@ def test_snapshot_load_restores_database_and_engine(app, client):
 def test_simulated_failure_verification_and_link_restore(app, client):
     headers = login_as(client, "admin")
     with app.app_context():
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        ).ip_address = "192.0.2.1/24"
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        ).ip_address = "192.0.2.2/24"
+        db.session.commit()
         link = db.session.scalar(
             select(NetworkLink).where(
                 NetworkLink.source_id == "s1",
@@ -587,6 +712,12 @@ def test_simulated_failure_verification_and_link_restore(app, client):
     )
     assert verified.status_code == 200
     assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED"
+    verification_run = client.get(
+        f"/api/simulation/runs/{verified.json['simulation_id']}",
+        headers=headers,
+    )
+    assert verification_run.json["run"]["status"] == "COMPLETED"
+    assert all(packet["status"] == "SUCCESS" for packet in verification_run.json["packets"])
     assert all(item["successful"] for item in verified.json["verification"])
 
     duplicate = client.post(
@@ -601,6 +732,49 @@ def test_simulated_failure_verification_and_link_restore(app, client):
     assert restored.status_code == 200
     assert restored.json["link"]["status"] == "HEALTHY"
     assert app.extensions["friday_network_engine"].graph().has_edge("s1", "s2")
+
+
+def test_recovery_is_not_verified_when_actual_probe_cannot_be_sent(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        source = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        )
+        destination = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        source.ip_address = "192.0.2.1/24"
+        destination.ip_address = "192.0.2.2/24"
+        db.session.commit()
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "s1",
+                NetworkLink.target_id == "s2",
+            )
+        )
+        link_id = link.id
+    failure = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": link_id},
+    )
+    assert failure.status_code == 201
+    incident_id = failure.json["incident"]["id"]
+    with app.app_context():
+        destination = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        destination.ip_address = None
+        db.session.commit()
+
+    verification = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers=headers,
+    )
+    assert verification.status_code == 200
+    assert verification.json["incident"]["status"] == "RECOVERY_FAILED"
+    assert all(not item["successful"] for item in verification.json["verification"])
+    assert all("could not be sent" in item["details"] for item in verification.json["verification"])
 
 
 def test_restoring_link_resolves_link_incident_and_alert(app, client):
@@ -751,6 +925,12 @@ def test_monitoring_automatically_verifies_failover_and_resolves_failure_alert(a
 
 def test_auto_resolved_failure_does_not_create_duplicate_incidents(app):
     with app.app_context():
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        ).ip_address = "192.0.2.1/24"
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        ).ip_address = "192.0.2.2/24"
         service = app.extensions["friday_monitoring"]
         service.failure_threshold = 1
         app.config["RECOVERY_SUCCESS_THRESHOLD"] = 2

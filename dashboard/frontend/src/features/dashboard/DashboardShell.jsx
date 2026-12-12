@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import TopologyWorkspace from "../topology/TopologyWorkspace";
+import PacketSimulationView from "./PacketSimulationView";
 import JarvisDashboard from "./JarvisDashboard";
 import "../../styles/dashboard.css";
 
@@ -51,6 +52,7 @@ export default function DashboardShell({ role }) {
   const pageTitle = {
     overview: isAdmin ? "Command Centre" : "SOC Overview",
     topology: "Network Topology",
+    simulation: "Packet Simulation",
     monitoring: "Monitoring",
     alerts: "Alerts",
     incidents: "Incidents",
@@ -274,9 +276,18 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  const refreshAfterSimulation = useCallback(async () => {
+    try {
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    }
+  }, [refreshData]);
+
   const navItems = [
     { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
     { label: "Network Topology", path: "topology" },
+    { label: "Packet Simulation", path: "simulation" },
     { label: "Monitoring", path: "monitoring" },
     { label: "Alerts", path: "alerts" },
     { label: "Incidents", path: "incidents" },
@@ -289,6 +300,15 @@ export default function DashboardShell({ role }) {
   const navLink = (path) => `${basePath}${path ? `/${path}` : ""}`;
   const featureContent = activeSection === "topology" ? (
     <TopologyWorkspace isAdmin={isAdmin} />
+  ) : activeSection === "simulation" ? (
+    <PacketSimulationView
+      topology={topology}
+      csrfToken={csrfToken}
+      busy={busy}
+      onRefresh={refreshAfterSimulation}
+      onError={setPageError}
+      onNotice={setNotice}
+    />
   ) : activeSection === "analytics" ? (
     <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
   ) : activeSection === "ml" ? (
@@ -375,7 +395,7 @@ function Overview({ isAdmin, dashboard, monitoring, busy, alerts, incidents, onM
       ["Open alerts", metrics?.open_alerts],
       ["Detected anomalies", metrics?.detected_anomalies],
       ["Successful recoveries", metrics?.successful_recoveries],
-      ["Packet events", metrics?.packet_event_count],
+      ["Observations with packet counts", metrics?.packet_count_observations],
       ["Network traffic records", metrics?.traffic_observation_count],
       ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
       ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
@@ -649,193 +669,6 @@ function AnalyticsBars({ entries, value, renderValue, empty }) {
   );
 }
 
-function PacketTracerView({ isAdmin, csrfToken, busy, onBusyChange, onNotice, onError, refreshData, refreshStatus }) {
-  const [status, setStatus] = useState(null);
-  const [topologyText, setTopologyText] = useState("");
-  const [pktPath, setPktPath] = useState("");
-  const [eventForm, setEventForm] = useState({
-    component_type: "LINK",
-    component_id: "",
-    link_id: "",
-    action: "DISCONNECT",
-    status: "HEALTHY",
-  });
-
-  useEffect(() => {
-    let active = true;
-    refreshStatus()
-      .then((value) => { if (active) setStatus(value); })
-      .catch((error) => { if (active) onError(error.message); });
-    return () => { active = false; };
-  }, []);
-
-  async function launchPacketTracer() {
-    onBusyChange(true);
-    onError("");
-    onNotice("");
-    try {
-      const result = await requestJson("/api/integrations/packet_tracer/launch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify({ pkt_path: pktPath || null }),
-      });
-      onNotice(result.packet_tracer.pkt_path
-        ? "Cisco Packet Tracer launched with the selected .pkt file."
-        : "Cisco Packet Tracer launched.");
-      setStatus(await refreshStatus());
-    } catch (error) {
-      onError(error.message);
-    } finally {
-      onBusyChange(false);
-    }
-  }
-
-  async function importTopology() {
-    onBusyChange(true);
-    onError("");
-    onNotice("");
-    try {
-      let payload;
-      try {
-        payload = JSON.parse(topologyText);
-      } catch {
-        throw new Error("Topology JSON is invalid.");
-      }
-      const result = await requestJson("/api/integrations/packet-tracer/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify(payload),
-      });
-      onNotice(`Imported ${result.topology.device_count} devices and ${result.topology.link_count} Packet Tracer connections.`);
-      setStatus(await refreshStatus());
-      await refreshData();
-    } catch (error) {
-      onError(error.message);
-    } finally {
-      onBusyChange(false);
-    }
-  }
-
-  async function submitEvent(event) {
-    event.preventDefault();
-    onBusyChange(true);
-    onError("");
-    onNotice("");
-    try {
-      const payload = {
-        component_type: eventForm.component_type,
-        component_id: eventForm.component_id,
-        action: eventForm.action,
-      };
-      if (eventForm.link_id) payload.link_id = Number(eventForm.link_id);
-      if (eventForm.action === "STATUS_UPDATE") payload.status = eventForm.status;
-      await requestJson("/api/integrations/packet_tracer/events", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify(payload),
-      });
-      onNotice("Packet Tracer observation received and processed.");
-      await refreshData();
-    } catch (error) {
-      onError(error.message);
-    } finally {
-      onBusyChange(false);
-    }
-  }
-
-  async function loadTopologyFile(event) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".json")) {
-      onError("Choose a structured .json topology exchange file.");
-      event.target.value = "";
-      return;
-    }
-    try {
-      setTopologyText(await file.text());
-      onError("");
-    } catch {
-      onError("The topology file could not be read.");
-    }
-  }
-
-  return (
-    <section className="packet-tracer-workspace">
-      <header className="packet-tracer-header">
-        <div><p className="dashboard-kicker">EXTERNAL NETWORK SIMULATION</p><h2>Cisco Packet Tracer Integration</h2></div>
-        <span className={`integration-status ${status?.network_mode === "PACKET_TRACER" ? "active" : ""}`}>
-          {status?.network_mode === "PACKET_TRACER" ? "PACKET TRACER TOPOLOGY ACTIVE" : "NETWORKX MODE"}
-        </span>
-      </header>
-      <div className="packet-tracer-grid">
-        <article className="command-panel">
-          <header><div><p>Integration capability</p><h2>Adapter status</h2></div></header>
-          {status ? (
-            <dl>
-              <div><dt>Packet Tracer executable</dt><dd>{status.executable_found ? "FOUND" : "NOT FOUND"}</dd></div>
-              <div><dt>Topology import</dt><dd>STRUCTURED JSON</dd></div>
-              <div><dt>Direct .pkt parsing</dt><dd>NOT AVAILABLE</dd></div>
-              <div><dt>Direct Packet Tracer API</dt><dd>NOT AVAILABLE</dd></div>
-              <div><dt>Manual observations</dt><dd>SUPPORTED</dd></div>
-              <div><dt>Internal graph</dt><dd>NETWORKX</dd></div>
-            </dl>
-          ) : <p>Loading integration status…</p>}
-          <p className="integration-note">Packet Tracer is the external topology authority. FRIDAY AI does not claim direct control when no supported API or verified exchange is available.</p>
-        </article>
-        <article className="command-panel">
-          <header><div><p>Operator-assisted workflow</p><h2>Launch and import</h2></div></header>
-          {isAdmin ? (
-            <div className="packet-tracer-form">
-              <label htmlFor="pkt-path">Optional local .pkt path</label>
-              <input id="pkt-path" value={pktPath} onChange={(event) => setPktPath(event.target.value)} placeholder="C:\\Users\\...\\topology.pkt" />
-              <button type="button" disabled={busy} onClick={launchPacketTracer}>Launch Packet Tracer</button>
-              <label htmlFor="packet-tracer-json-file">Structured topology JSON file</label>
-              <input id="packet-tracer-json-file" type="file" accept=".json,application/json" onChange={loadTopologyFile} />
-              <label htmlFor="packet-tracer-json">Topology JSON</label>
-              <textarea id="packet-tracer-json" rows="10" value={topologyText} onChange={(event) => setTopologyText(event.target.value)} placeholder={'{"devices":[...],"links":[...]}'} />
-              <button type="button" disabled={busy || !topologyText.trim()} onClick={importTopology}>Import topology and replace current graph</button>
-            </div>
-          ) : <p>Topology import and application launch require administrator authorization.</p>}
-        </article>
-        <article className="command-panel">
-          <header><div><p>Shared failure pipeline</p><h2>Manual Packet Tracer event</h2></div></header>
-          {isAdmin ? (
-            <form className="packet-tracer-form" onSubmit={submitEvent}>
-              <label htmlFor="packet-component-type">Component type</label>
-              <select id="packet-component-type" value={eventForm.component_type} onChange={(event) => setEventForm({ ...eventForm, component_type: event.target.value })}>
-                <option value="LINK">Link</option><option value="DEVICE">Device</option>
-              </select>
-              <label htmlFor="packet-component-id">Component ID</label>
-              <input id="packet-component-id" value={eventForm.component_id} onChange={(event) => setEventForm({ ...eventForm, component_id: event.target.value })} placeholder={eventForm.component_type === "LINK" ? "source-target" : "device-id"} required />
-              {eventForm.component_type === "LINK" && (
-                <>
-                  <label htmlFor="packet-link-id">Database link ID (optional)</label>
-                  <input id="packet-link-id" type="number" min="1" value={eventForm.link_id} onChange={(event) => setEventForm({ ...eventForm, link_id: event.target.value })} />
-                </>
-              )}
-              <label htmlFor="packet-event-action">Observed action</label>
-              <select id="packet-event-action" value={eventForm.action} onChange={(event) => setEventForm({ ...eventForm, action: event.target.value })}>
-                <option value="DISCONNECT">Disconnect / failure observed</option>
-                <option value="RESTORE">Restore / operational observed</option>
-                <option value="STATUS_UPDATE">Status update</option>
-              </select>
-              {eventForm.action === "STATUS_UPDATE" && (
-                <>
-                  <label htmlFor="packet-event-status">Reported status</label>
-                  <select id="packet-event-status" value={eventForm.status} onChange={(event) => setEventForm({ ...eventForm, status: event.target.value })}>
-                    <option value="HEALTHY">Healthy</option><option value="DEGRADED">Degraded</option><option value="FAILURE_CONFIRMED">Failure confirmed</option><option value="UNRESOLVED">Unresolved</option>
-                  </select>
-                </>
-              )}
-              <button type="submit" disabled={busy || !eventForm.component_id.trim()}>Process observed event</button>
-            </form>
-          ) : <p>Manual Packet Tracer observations require administrator authorization.</p>}
-        </article>
-      </div>
-    </section>
-  );
-}
-
 function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObservations, networkMetrics, isAdmin, busy, onTrainCIC, dataLoaded, dataUnavailable }) {
   const latest = mlStatus?.last_evaluation || mlEvaluations[0] || null;
   const observationRecords = trafficObservations.map((observation) => ({
@@ -899,7 +732,7 @@ function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObserv
         title="Traffic observations"
         kicker="Persisted source records"
         records={observationRecords}
-        empty="No packet events available."
+        empty="No traffic observations with packet counts available."
         loading={!dataLoaded}
         unavailable={dataUnavailable}
       />

@@ -1,6 +1,8 @@
 from functools import wraps
+import hashlib
+import json
+import secrets
 import time
-from pathlib import Path
 import os
 from datetime import datetime, timedelta, timezone
 from io import StringIO
@@ -8,7 +10,8 @@ import csv
 
 from flask import Blueprint, current_app, jsonify, request, Response
 from flask_login import current_user, login_required
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.orm import selectinload
 
 from .extensions import db
 from .models import (
@@ -21,7 +24,9 @@ from .models import (
     MonitoringObservation,
     NetworkDevice,
     NetworkLink,
-    PacketTracerConnection,
+    PacketSimulation,
+    PacketSimulationEvent,
+    PacketSimulationRun,
     RecoveryVerification,
     Role,
     SystemSetting,
@@ -68,7 +73,7 @@ def _network_engine():
         engine.refresh()
         source, destination = _topology_endpoints(engine)
         if source is not None:
-            route = engine.shortest_path(source, destination)
+            route = _route_between(engine, source, destination)
             if route["available"]:
                 current_app.extensions["friday_active_route"] = route["path"]
     return engine
@@ -84,11 +89,26 @@ def _topology_endpoints(engine):
     return candidates[0], candidates[-1]
 
 
+def _route_between(engine, source, destination):
+    destination_node = engine.graph().nodes.get(destination, {})
+    destination_ip = destination_node.get("ip_address")
+    if destination_ip:
+        import ipaddress
+
+        parsed = (
+            ipaddress.ip_interface(destination_ip).ip
+            if "/" in destination_ip
+            else ipaddress.ip_address(destination_ip)
+        )
+        return engine.route_to_destination(source, destination, str(parsed))
+    return engine.shortest_path(source, destination)
+
+
 def _topology_route(engine, ranked=False):
     source, destination = _topology_endpoints(engine)
     if source is None:
         return [] if ranked else {"path": [], "available": False}
-    return engine.ranked_paths(source, destination) if ranked else engine.shortest_path(source, destination)
+    return engine.ranked_paths(source, destination) if ranked else _route_between(engine, source, destination)
 
 
 @api_bp.after_request
@@ -181,6 +201,61 @@ def _route_contains_link(route, source, target):
     )
 
 
+def _topology_version():
+    devices = db.session.scalars(
+        select(NetworkDevice).order_by(NetworkDevice.device_id)
+    ).all()
+    links = db.session.scalars(
+        select(NetworkLink).order_by(NetworkLink.id)
+    ).all()
+    configuration = {
+        "devices": [
+            {
+                "device_id": device.device_id,
+                "name": device.name,
+                "device_type": device.device_type,
+                "ip_address": device.ip_address,
+                "location": device.location,
+                "position": [device.position_x, device.position_y],
+                "properties": device.properties or {},
+            }
+            for device in devices
+        ],
+        "links": [
+            {
+                "id": link.id,
+                "source": link.source_id,
+                "target": link.target_id,
+                "weight": link.weight,
+                "connection_type": link.connection_type,
+                "source_interface": link.source_interface,
+                "target_interface": link.target_interface,
+                "bandwidth": link.bandwidth,
+                "latency_ms": link.latency_ms,
+                "packet_loss": link.packet_loss,
+                "administrative_state": link.administrative_state,
+            }
+            for link in links
+        ],
+    }
+    encoded = json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+TOPOLOGY_MUTATION_ENDPOINTS = {
+    "api.import_topology",
+    "api.create_topology_device",
+    "api.update_topology_device",
+    "api.delete_topology_device",
+    "api.create_topology_link",
+    "api.delete_topology_link",
+    "api.update_topology_link",
+    "api.reset_topology",
+    "api.restore_topology_link",
+    "api.load_topology_snapshot",
+}
+
+
 def _dashboard_metrics():
     devices = db.session.scalars(select(NetworkDevice.status)).all()
     links = db.session.execute(
@@ -193,6 +268,9 @@ def _dashboard_metrics():
         select(func.count(Alert.id)).where(Alert.status != "RESOLVED")
     ) or 0
     traffic_observation_count = db.session.scalar(select(func.count(TrafficObservation.id))) or 0
+    packet_results = db.session.execute(
+        select(PacketSimulation.status, PacketSimulation.latency_ms)
+    ).all()
     anomaly_count = db.session.scalar(
         select(func.count(AnomalyPrediction.id)).where(
             AnomalyPrediction.classification == "ANOMALOUS"
@@ -213,7 +291,7 @@ def _dashboard_metrics():
 
     failed_recoveries = sum(status == "RECOVERY_FAILED" for status, _, _ in incidents)
     completed_recoveries = successful_recoveries + failed_recoveries
-    packet_event_count = db.session.scalar(
+    packet_count_observations = db.session.scalar(
         select(func.count(TrafficObservation.id)).where(
             or_(
                 TrafficObservation.packets_sent.is_not(None),
@@ -251,15 +329,60 @@ def _dashboard_metrics():
             else None
         ),
         "open_alerts": open_alerts,
-        "packet_event_count": packet_event_count,
+        "packet_count_observations": packet_count_observations,
         "traffic_observation_count": traffic_observation_count,
+        "packets_sent": len(packet_results),
+        "packets_delivered": sum(status in ("SUCCESS", "DELIVERED") for status, _ in packet_results),
+        "packets_dropped": sum(status == "DROPPED" for status, _ in packet_results),
+        "packets_failed": sum(status in ("FAILED", "CANCELLED") for status, _ in packet_results),
+        "packet_delivery_ratio_pct": (
+            round(
+                sum(status in ("SUCCESS", "DELIVERED") for status, _ in packet_results)
+                / len(packet_results)
+                * 100,
+                2,
+            )
+            if packet_results
+            else None
+        ),
+        "packet_loss_ratio_pct": (
+            round(sum(status == "DROPPED" for status, _ in packet_results) / len(packet_results) * 100, 2)
+            if packet_results
+            else None
+        ),
+        "average_packet_latency_ms": (
+            round(
+                sum(
+                    latency
+                    for status, latency in packet_results
+                    if status in ("SUCCESS", "DELIVERED")
+                )
+                / sum(status in ("SUCCESS", "DELIVERED") for status, _ in packet_results),
+                3,
+            )
+            if any(status in ("SUCCESS", "DELIVERED") for status, _ in packet_results)
+            else None
+        ),
         "detected_anomalies": anomaly_count,
     }
 
 
 @api_bp.before_request
 def csrf_guard():
-    return require_csrf()
+    response = require_csrf()
+    if response is not None:
+        return response
+    expected_version = request.headers.get("If-Match")
+    if (
+        request.endpoint in TOPOLOGY_MUTATION_ENDPOINTS
+        and expected_version is not None
+        and expected_version.strip('"') != _topology_version()
+    ):
+        return jsonify({
+            "error": "Topology changed since it was loaded. Refresh before saving changes.",
+            "version": _topology_version(),
+        }), 409
+    return None
 
 
 def roles_required(*allowed_roles):
@@ -795,162 +918,22 @@ def monitoring_check():
     return jsonify({"observations": observations}), 200
 
 
-@api_bp.get("/integrations/packet-tracer/status")
-@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
-def packet_tracer_status():
-    from .integrations.packet_tracer import PacketTracerAdapter
-    status = PacketTracerAdapter().status()
-    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
-    if record is None:
-        record = PacketTracerConnection()
-        db.session.add(record)
-    record.executable_path = status["executable"]
-    record.installed_version = status["installed_version"]
-    record.running = status["running"]
-    record.last_checked_at = utcnow()
-    record.details = status
-    if status["executable"] is None:
-        record.integration_status = "NOT_INSTALLED"
-    elif status["running"]:
-        record.integration_status = "PACKET_TRACER_RUNNING"
-    elif record.integration_status == "INTEGRATION_READY" and record.topology_format == "JSON":
-        record.integration_status = "INTEGRATION_READY"
-    elif record.topology_format and record.selected_topology_path:
-        record.integration_status = "TOPOLOGY_LOADED"
-    else:
-        record.integration_status = "PACKET_TRACER_DETECTED"
-    db.session.commit()
-    status["connection"] = record.to_dict()
-    status["topology_loaded"] = bool(record.topology_format and record.selected_topology_path)
-    status["integration_status"] = record.integration_status
-    status["network_mode"] = current_app.extensions["friday_network_mode"]
-    status["topology_source"] = (
-        "CISCO_PACKET_TRACER"
-        if current_app.extensions["friday_network_mode"] == "PACKET_TRACER"
-        else "NETWORKX_SIMULATION"
-    )
-    return jsonify({"packet_tracer": status}), 200
-
-
-@api_bp.post("/integrations/packet_tracer/launch")
+@api_bp.post("/topology/import")
 @roles_required("ADMINISTRATOR")
-def packet_tracer_launch():
-    from .integrations.packet_tracer import PacketTracerAdapter
-    payload = request.get_json(silent=True) or {}
-    pkt_path = payload.get("pkt_path") if isinstance(payload, dict) else None
-    result = PacketTracerAdapter().launch(pkt_path)
-    if not result["launched"]:
-        return jsonify({"error": result["error"], "packet_tracer": PacketTracerAdapter().status()}), 404
-    db.session.add(AuditLog(
-        actor_id=current_user.id,
-        action="LAUNCH_PACKET_TRACER",
-        target_type="EXTERNAL_INTEGRATION",
-        target_id="CISCO_PACKET_TRACER",
-        details=f"Launched Packet Tracer{(' with ' + pkt_path) if pkt_path else ''}",
-    ))
-    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
-    if record is None:
-        record = PacketTracerConnection()
-        db.session.add(record)
-    record.running = True
-    record.executable_path = PacketTracerAdapter().find_executable()
-    record.installed_version = PacketTracerAdapter().detect_installed_version()
-    record.integration_status = "PACKET_TRACER_RUNNING"
-    record.last_checked_at = utcnow()
-    if pkt_path:
-        record.selected_topology_path = str(Path(pkt_path).expanduser().resolve())
-        record.topology_format = "PKT"
-        record.topology_source = "CISCO_PACKET_TRACER"
-        record.integration_status = "TOPOLOGY_LOADED"
-    db.session.commit()
-    return jsonify({"packet_tracer": result}), 200
-
-
-@api_bp.post("/integrations/packet-tracer/upload")
-@roles_required("ADMINISTRATOR")
-def packet_tracer_upload():
-    from werkzeug.utils import secure_filename
-    from .integrations.packet_tracer import PacketTracerAdapter
-
-    uploaded = request.files.get("file")
-    if uploaded is None:
-        return jsonify({"error": "A Cisco topology file is required"}), 400
-    filename = secure_filename(uploaded.filename or "")
-    if not filename:
-        return jsonify({"error": "Invalid Cisco topology filename"}), 400
-    if not filename.lower().endswith(".pkt"):
-        return jsonify({"error": "Upload a Cisco Packet Tracer .pkt file"}), 400
-
-    directory = Path(current_app.instance_path) / "packet_tracer_imports"
-    directory.mkdir(parents=True, exist_ok=True)
-    destination = directory / filename
-    uploaded.save(destination)
-
-    result = PacketTracerAdapter().launch(str(destination))
-    if not result["launched"]:
-        return jsonify({"error": result["error"], "packet_tracer": PacketTracerAdapter().status()}), 404
-
-    db.session.add(AuditLog(
-        actor_id=current_user.id,
-        action="IMPORT_PACKET_TRACER_FILE",
-        target_type="EXTERNAL_INTEGRATION",
-        target_id=filename,
-        details="Operator uploaded a .pkt file and opened it in Cisco Packet Tracer; proprietary topology parsing was not performed.",
-    ))
-    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
-    if record is None:
-        record = PacketTracerConnection()
-        db.session.add(record)
-    record.running = True
-    record.executable_path = PacketTracerAdapter().find_executable()
-    record.installed_version = PacketTracerAdapter().detect_installed_version()
-    record.selected_topology_path = str(destination)
-    record.topology_format = "PKT"
-    record.topology_source = "CISCO_PACKET_TRACER"
-    record.integration_status = "TOPOLOGY_LOADED"
-    record.last_synced_at = utcnow()
-    record.details = {"pkt_launch": True, "direct_parsing": False}
-    db.session.commit()
-    return jsonify({
-        "packet_tracer": result,
-        "topology_imported": False,
-        "format": "PKT",
-        "message": "The .pkt file was opened in Cisco Packet Tracer. Import a structured JSON topology to synchronize FRIDAY AI.",
-    }), 200
-
-
-@api_bp.post("/integrations/packet-tracer/import")
-@roles_required("ADMINISTRATOR")
-def packet_tracer_import():
-    from werkzeug.exceptions import BadRequest
-    from .integrations.packet_tracer import PacketTracerAdapter
+def import_topology():
+    from .network.topology_import import normalize_topology
 
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        uploaded = request.files.get("topology")
-        if uploaded is None:
-            return jsonify({"error": "A topology JSON object or topology file is required"}), 400
-        filename = (uploaded.filename or "").lower()
-        if not filename.endswith(".json"):
-            return jsonify({"error": "Packet Tracer topology exchange files must use .json"}), 400
-        try:
-            import json
-            payload = json.loads(uploaded.read().decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return jsonify({"error": "The topology file contains invalid UTF-8 JSON"}), 400
-        except BadRequest:
-            return jsonify({"error": "The topology file could not be read"}), 400
-
-    adapter = PacketTracerAdapter()
+        return jsonify({"error": "A topology JSON object is required."}), 400
     try:
-        topology = adapter.normalize(payload)
+        topology = normalize_topology(payload)
     except (ValueError, TypeError) as error:
         return jsonify({"error": str(error)}), 400
 
     db.session.execute(delete(NetworkLink))
     db.session.execute(delete(NetworkDevice))
     db.session.flush()
-
     devices = [
         NetworkDevice(
             device_id=item["device_id"],
@@ -985,157 +968,360 @@ def packet_tracer_import():
     ])
     db.session.add(AuditLog(
         actor_id=current_user.id,
-        action="IMPORT_PACKET_TRACER_TOPOLOGY",
+        action="IMPORT_TOPOLOGY",
         target_type="NETWORK_TOPOLOGY",
-        target_id="CISCO_PACKET_TRACER",
-        details=(
-            f"Imported {len(devices)} Packet Tracer devices and "
-            f"{len(topology['links'])} connections"
-        ),
+        target_id="JSON",
+        details=f"Imported {len(devices)} devices and {len(topology['links'])} links",
     ))
-    record = db.session.scalar(select(PacketTracerConnection).order_by(PacketTracerConnection.id.desc()).limit(1))
-    if record is None:
-        record = PacketTracerConnection()
-        db.session.add(record)
-    record.selected_topology_path = None
-    record.topology_format = "JSON"
-    record.topology_source = "CISCO_PACKET_TRACER_MANIFEST"
-    record.device_count = len(devices)
-    record.link_count = len(topology["links"])
-    record.integration_status = "INTEGRATION_READY"
-    record.last_synced_at = utcnow()
-    record.details = {
-        "structured_manifest": True,
-        "device_count": len(devices),
-        "link_count": len(topology["links"]),
-    }
     db.session.commit()
-    current_app.extensions["friday_network_mode"] = "PACKET_TRACER"
     current_app.extensions["friday_active_route"] = None
     _network_engine().refresh()
     emit_network_event(
-        "packet_tracer.topology.imported",
+        "topology.imported",
         "NETWORK_TOPOLOGY",
-        "CISCO_PACKET_TRACER",
+        "JSON",
         details={
-            "source": "CISCO_PACKET_TRACER",
             "device_count": len(devices),
             "link_count": len(topology["links"]),
+            "warnings": topology["warnings"],
         },
     )
     return jsonify({
         "topology": {
-            "mode": "PACKET_TRACER",
+            "mode": "SIMULATION",
             "device_count": len(devices),
             "link_count": len(topology["links"]),
-            "source": "CISCO_PACKET_TRACER",
-        }
+        },
+        "warnings": topology["warnings"],
     }), 201
 
 
-@api_bp.post("/integrations/packet_tracer/events")
-@roles_required("ADMINISTRATOR")
-def packet_tracer_event():
+@api_bp.get("/simulation/packets")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def get_packet_simulations():
+    try:
+        limit = int(request.args.get("limit", "25"))
+    except ValueError:
+        return jsonify({"error": "limit must be an integer from 1 to 100."}), 400
+    if not 1 <= limit <= 100:
+        return jsonify({"error": "limit must be an integer from 1 to 100."}), 400
+    query = (
+        select(PacketSimulation)
+        .outerjoin(
+            PacketSimulationRun,
+            PacketSimulationRun.simulation_id == PacketSimulation.simulation_id,
+        )
+        .options(selectinload(PacketSimulation.events))
+        .order_by(PacketSimulation.completed_at.desc())
+        .limit(limit)
+    )
+    if not current_user.role or current_user.role.name != "ADMINISTRATOR":
+        query = query.where(PacketSimulationRun.owner_id == current_user.id)
+    packets = db.session.scalars(query).unique().all()
+    return jsonify({"packets": [packet.to_dict() for packet in packets]}), 200
+
+
+@api_bp.get("/simulation/runs/<simulation_id>")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def get_packet_simulation_run(simulation_id):
+    run = db.session.get(PacketSimulationRun, simulation_id)
+    is_admin = current_user.role and current_user.role.name == "ADMINISTRATOR"
+    if run is None or (run.owner_id != current_user.id and not is_admin):
+        return jsonify({"error": "Simulation not found or not authorized."}), 404
+    packets = db.session.scalars(
+        select(PacketSimulation)
+        .where(PacketSimulation.simulation_id == simulation_id)
+        .options(selectinload(PacketSimulation.events))
+        .order_by(PacketSimulation.id)
+    ).all()
+    return jsonify({
+        "run": run.to_dict(),
+        "packets": [packet.to_dict(include_events=False) for packet in packets],
+    })
+
+
+@api_bp.get("/simulation/runs/<simulation_id>/events")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def get_packet_simulation_events(simulation_id):
+    run = db.session.get(PacketSimulationRun, simulation_id)
+    is_admin = current_user.role and current_user.role.name == "ADMINISTRATOR"
+    if run is None or (run.owner_id != current_user.id and not is_admin):
+        return jsonify({"error": "Simulation not found or not authorized."}), 404
+    try:
+        after_sequence = int(request.args.get("after_sequence", "0"))
+        limit = int(request.args.get("limit", "250"))
+    except ValueError:
+        return jsonify({"error": "after_sequence and limit must be integers."}), 400
+    if after_sequence < 0 or not 1 <= limit <= 500:
+        return jsonify({"error": "after_sequence must be non-negative and limit from 1 to 500."}), 400
+    query = (
+        select(PacketSimulationEvent)
+        .options(selectinload(PacketSimulationEvent.packet))
+        .join(PacketSimulation, PacketSimulation.id == PacketSimulationEvent.packet_id)
+        .where(
+            PacketSimulation.simulation_id == simulation_id,
+            PacketSimulationEvent.sequence > after_sequence,
+        )
+        .order_by(PacketSimulationEvent.sequence)
+        .limit(limit + 1)
+    )
+    events = db.session.scalars(query).all()
+    has_more = len(events) > limit
+    events = events[:limit]
+    return jsonify({
+        "events": [event.to_dict() for event in events],
+        "has_more": has_more,
+        "last_sequence": events[-1].sequence if events else after_sequence,
+    })
+
+
+@api_bp.post("/simulation/runs/<simulation_id>/<action>")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def control_packet_simulation(simulation_id, action):
+    if action not in {"pause", "resume", "step", "stop", "speed"}:
+        return jsonify({"error": "Unsupported simulation control."}), 404
+    run = db.session.get(PacketSimulationRun, simulation_id)
+    is_admin = current_user.role and current_user.role.name == "ADMINISTRATOR"
+    if run is None or (run.owner_id != current_user.id and not is_admin):
+        return jsonify({"error": "Simulation not found or not authorized."}), 404
+    speed = None
+    if action == "speed":
+        payload = request.get_json(silent=True)
+        speed = payload.get("speed") if isinstance(payload, dict) else None
+        if (
+            not isinstance(speed, (int, float))
+            or isinstance(speed, bool)
+            or not 0.25 <= speed <= 4
+        ):
+            return jsonify({"error": "speed must be a number from 0.25 to 4."}), 400
+    manager = current_app.extensions["friday_simulation_manager"]
+    if not manager.control(simulation_id, action, speed):
+        return jsonify({"error": f"Simulation cannot perform {action} in its current state."}), 409
+    status_updates = {
+        "pause": ("PAUSED", ("QUEUED", "RUNNING")),
+        "resume": ("RUNNING", ("PAUSED",)),
+        "step": ("STEPPING", ("PAUSED",)),
+        "stop": ("STOPPING", ("QUEUED", "RUNNING", "PAUSED", "STEPPING")),
+    }
+    if action in status_updates:
+        next_status, allowed_statuses = status_updates[action]
+        db.session.execute(
+            update(PacketSimulationRun)
+            .where(
+                PacketSimulationRun.simulation_id == simulation_id,
+                PacketSimulationRun.status.in_(allowed_statuses),
+            )
+            .values(status=next_status)
+        )
+    elif action == "speed":
+        run.request_data = {**(run.request_data or {}), "speed": float(speed)}
+    db.session.commit()
+    db.session.refresh(run)
+    return jsonify({"run": run.to_dict()})
+
+
+@api_bp.post("/simulation/packets")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def create_packet_simulation():
+    from .network.packet_simulation import (
+        PacketConfigurationError,
+        simulate_packet,
+        validate_packet_endpoints,
+    )
+
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return jsonify({"error": "A JSON object is required"}), 400
-    component_type = str(payload.get("component_type", "")).strip().upper()
-    component_id = str(payload.get("component_id", "")).strip()
-    action = str(payload.get("action", "")).strip().upper()
-    if component_type not in ("DEVICE", "LINK"):
-        return jsonify({"error": "component_type must be DEVICE or LINK"}), 400
-    if not component_id:
-        return jsonify({"error": "component_id is required"}), 400
-    if action not in ("DISCONNECT", "RESTORE", "STATUS_UPDATE"):
-        return jsonify({"error": "action must be DISCONNECT, RESTORE, or STATUS_UPDATE"}), 400
+        return jsonify({"error": "A JSON object is required."}), 400
+    source_device_id = str(payload.get("source_device_id", "")).strip()
+    destination_device_id = str(payload.get("destination_device_id", "")).strip()
+    protocol = str(payload.get("protocol", "ICMP")).strip().upper()
+    packet_size = payload.get("packet_size", 64)
+    ttl = payload.get("ttl", 64)
+    count = payload.get("count", 1)
+    random_seed = payload.get("random_seed")
+    execution_mode = payload.get("execution_mode", "sync")
+    speed = payload.get("speed", 1)
 
-    if component_type == "DEVICE":
-        device = db.session.scalar(
-            select(NetworkDevice).where(NetworkDevice.device_id == component_id)
+    if not source_device_id or not destination_device_id:
+        return jsonify({"error": "Source and destination device IDs are required."}), 400
+    if not isinstance(execution_mode, str) or execution_mode not in {"sync", "live"}:
+        return jsonify({"error": "execution_mode must be sync or live."}), 400
+    if protocol != "ICMP":
+        return jsonify({"error": "Only basic ICMP reachability simulation is currently supported."}), 400
+    for field, value, minimum, maximum in (
+        ("packet_size", packet_size, 1, 65535),
+        ("ttl", ttl, 1, 255),
+        ("count", count, 1, 100),
+    ):
+        if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+            return jsonify({"error": f"{field} must be an integer from {minimum} to {maximum}."}), 400
+    if random_seed is not None and (
+        not isinstance(random_seed, int)
+        or isinstance(random_seed, bool)
+        or not 0 <= random_seed <= 4294967295
+    ):
+        return jsonify({"error": "random_seed must be an integer from 0 to 4294967295."}), 400
+    if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not 0.25 <= speed <= 4:
+        return jsonify({"error": "speed must be a number from 0.25 to 4."}), 400
+    if execution_mode == "live" and count > 20:
+        return jsonify({"error": "Live simulations are limited to 20 packets per run."}), 400
+
+    simulation_id = secrets.token_hex(18)
+    base_seed = random_seed if random_seed is not None else secrets.randbits(32)
+    request_data = {
+        "source_device_id": source_device_id,
+        "destination_device_id": destination_device_id,
+        "protocol": protocol,
+        "packet_size": packet_size,
+        "ttl": ttl,
+        "count": count,
+        "random_seed": base_seed,
+        "speed": float(speed),
+    }
+
+    if execution_mode == "live":
+        try:
+            source, destination, source_ip, destination_ip = validate_packet_endpoints(
+                source_device_id,
+                destination_device_id,
+            )
+        except LookupError as error:
+            return jsonify({"error": str(error)}), 404
+        except PacketConfigurationError as error:
+            return jsonify({"error": str(error)}), 409
+        run = PacketSimulationRun(
+            simulation_id=simulation_id,
+            owner_id=current_user.id,
+            status="QUEUED",
+            request_data=request_data,
         )
-        if device is None:
-            return jsonify({"error": "Packet Tracer device not found"}), 404
-        if action == "DISCONNECT":
-            device.status = "FAILURE_CONFIRMED"
-        elif action == "RESTORE":
-            device.status = "HEALTHY"
-        else:
-            status = str(payload.get("status", "")).strip().upper()
-            if status not in ("HEALTHY", "DEGRADED", "FAILURE_CONFIRMED", "UNRESOLVED"):
-                return jsonify({"error": "Unsupported component status"}), 400
-            device.status = status
-        event_component_id = component_id
-        event_link_id = None
-    else:
-        link = None
-        if payload.get("link_id") is not None:
-            link = db.session.get(NetworkLink, payload["link_id"])
-        if link is None:
-            source, separator, target = component_id.partition("-")
-            if separator:
-                link = db.session.scalar(
-                    select(NetworkLink).where(
-                        or_(
-                            (NetworkLink.source_id == source) & (NetworkLink.target_id == target),
-                            (NetworkLink.source_id == target) & (NetworkLink.target_id == source),
-                        )
-                    )
-                )
-        if link is None:
-            return jsonify({"error": "Packet Tracer link not found"}), 404
-        if action == "DISCONNECT":
-            link.status = "FAILURE_CONFIRMED"
-        elif action == "RESTORE":
-            link.status = "HEALTHY"
-        else:
-            status = str(payload.get("status", "")).strip().upper()
-            if status not in ("HEALTHY", "DEGRADED", "FAILURE_CONFIRMED", "UNRESOLVED"):
-                return jsonify({"error": "Unsupported component status"}), 400
-            link.status = status
-        event_component_id = f"{link.source_id}-{link.target_id}"
-        event_link_id = link.id
-
-    db.session.commit()
-    _network_engine().refresh()
-    current_app.extensions["friday_network_mode"] = "PACKET_TRACER"
-
-    service = current_app.extensions["friday_monitoring"]
-    if action == "DISCONNECT":
-        endpoints = None
-        if component_type == "LINK":
-            endpoints = (link.source_id, link.target_id)
-        service._first_failure_observed[(component_type, event_component_id)] = (
-            utcnow(),
-            time.perf_counter_ns(),
-        )
-        service._record_confirmed_failure(component_type, event_component_id, endpoints)
-    elif action == "RESTORE":
-        if component_type == "LINK":
+        packets = [
+            PacketSimulation(
+                simulation_id=simulation_id,
+                packet_id=secrets.token_hex(18),
+                source_device_id=source.device_id,
+                destination_device_id=destination.device_id,
+                source_ip=source_ip,
+                destination_ip=destination_ip,
+                protocol=protocol,
+                packet_size=packet_size,
+                initial_ttl=ttl,
+                remaining_ttl=ttl,
+                random_seed=(base_seed + index) % 4294967296,
+                status="CREATED",
+                forwarding_path=[],
+            )
+            for index in range(count)
+        ]
+        db.session.add(run)
+        db.session.add_all(packets)
+        db.session.commit()
+        try:
+            current_app.extensions["friday_simulation_manager"].start(
+                current_app._get_current_object(),
+                simulation_id,
+            )
+        except (RuntimeError, ValueError):
+            db.session.refresh(run)
+            run.status = "FAILED"
+            run.error = "Simulation could not be scheduled."
+            run.completed_at = utcnow()
+            for packet in packets:
+                db.session.refresh(packet)
+                packet.status = "FAILED"
+                packet.drop_reason = "SCHEDULER_UNAVAILABLE"
+                packet.completed_at = run.completed_at
             db.session.commit()
-            restore_topology_link.__wrapped__(event_link_id)
+            return jsonify({"error": run.error, "run": run.to_dict()}), 503
+        return jsonify({
+            "run": run.to_dict(),
+            "simulation_id": simulation_id,
+            "packets": [packet.to_dict(include_events=False) for packet in packets],
+        }), 202
 
-    db.session.add(AuditLog(
-        actor_id=current_user.id,
-        action="PACKET_TRACER_EVENT",
-        target_type=component_type,
-        target_id=event_component_id,
-        details=f"Received {action} observation from Cisco Packet Tracer",
-    ))
+    engine = _network_engine()
+    results = []
+    try:
+        for index in range(count):
+            result = simulate_packet(
+                engine=engine,
+                simulation_id=simulation_id,
+                packet_id=secrets.token_hex(18),
+                source_device_id=source_device_id,
+                destination_device_id=destination_device_id,
+                packet_size=packet_size,
+                ttl=ttl,
+                random_seed=(base_seed + index) % 4294967296,
+            )
+            run = db.session.get(PacketSimulationRun, simulation_id)
+            if run is None:
+                run = PacketSimulationRun(
+                    simulation_id=simulation_id,
+                    owner_id=current_user.id,
+                    status="RUNNING",
+                    request_data=request_data,
+                    started_at=datetime.fromisoformat(result["started_at"]),
+                )
+                db.session.add(run)
+                db.session.flush()
+            packet = PacketSimulation(
+                simulation_id=simulation_id,
+                packet_id=result["packet_id"],
+                source_device_id=source_device_id,
+                destination_device_id=destination_device_id,
+                source_ip=result["source_ip"],
+                destination_ip=result["destination_ip"],
+                protocol=protocol,
+                packet_size=packet_size,
+                initial_ttl=ttl,
+                remaining_ttl=result["remaining_ttl"],
+                random_seed=result["random_seed"],
+                status=result["status"],
+                forwarding_path=result["forwarding_path"],
+                latency_ms=result["latency_ms"],
+                drop_reason=result["drop_reason"],
+                started_at=datetime.fromisoformat(result["started_at"]),
+                completed_at=datetime.fromisoformat(result["completed_at"]),
+            )
+            db.session.add(packet)
+            db.session.flush()
+            for event in result["events"]:
+                run.event_sequence += 1
+                event["sequence"] = run.event_sequence
+                db.session.add(PacketSimulationEvent(
+                    packet_id=packet.id,
+                    sequence=run.event_sequence,
+                    event_type=event["event_type"],
+                    device_id=event["device_id"],
+                    link_id=event["link_id"],
+                    status=event["status"],
+                    message=event["message"],
+                    details=event["details"],
+                    occurred_at=datetime.fromisoformat(event["occurred_at"]),
+                ))
+            results.append(result)
+    except LookupError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 404
+    except PacketConfigurationError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 409
+
+    run = db.session.get(PacketSimulationRun, simulation_id)
+    run.status = "COMPLETED"
+    run.completed_at = utcnow()
     db.session.commit()
     emit_network_event(
-        "packet_tracer.event.received",
-        component_type,
-        event_component_id,
-        details={"source": "CISCO_PACKET_TRACER", "action": action},
+        "packet.simulation.completed",
+        "PACKET_SIMULATION",
+        simulation_id,
+        details={
+            "packet_count": len(results),
+            "delivered": sum(result["status"] == "SUCCESS" for result in results),
+            "failed": sum(result["status"] == "FAILED" for result in results),
+        },
     )
-    return jsonify({
-        "event": {
-            "source": "CISCO_PACKET_TRACER",
-            "component_type": component_type,
-            "component_id": event_component_id,
-            "action": action,
-        }
-    }), 200
+    return jsonify({"simulation_id": simulation_id, "packets": results}), 201
 
 
 @api_bp.post("/simulation/failure")
@@ -1426,6 +1612,11 @@ def close_incident(incident_id):
 @api_bp.post("/incidents/<int:incident_id>/verify")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def verify_recovery(incident_id):
+    from .network.packet_simulation import (
+        PacketConfigurationError,
+        simulate_packet,
+    )
+
     incident = db.session.get(Incident, incident_id)
     if incident is None:
         return jsonify({"error": "Incident not found"}), 404
@@ -1446,33 +1637,96 @@ def verify_recovery(incident_id):
 
     engine = _network_engine()
     engine.refresh()
-    graph = engine.graph()
+    verification_id = secrets.token_hex(18)
+    verification_run = None
 
     for check_number in range(1, threshold + 1):
         successful = False
-        details = "Active route is unavailable."
+        details = "Active route is unavailable; no verification packet was sent."
 
         if route and len(route) >= 2:
-            route_nodes_exist = all(graph.has_node(node) for node in route)
-            route_edges_exist = all(
-                graph.has_edge(route[index], route[index + 1])
-                for index in range(len(route) - 1)
-            )
-            source_to_destination = (
-                route_nodes_exist
-                and route_edges_exist
-                and graph.has_node(route[0])
-                and graph.has_node(route[-1])
-            )
-            if source_to_destination:
-                successful = True
-                details = "All active-route nodes and links are operational."
+            packet_id = secrets.token_hex(18)
+            try:
+                result = simulate_packet(
+                    engine=engine,
+                    simulation_id=verification_id,
+                    packet_id=packet_id,
+                    source_device_id=route[0],
+                    destination_device_id=route[-1],
+                    packet_size=64,
+                    ttl=64,
+                    random_seed=secrets.randbits(32),
+                )
+            except (LookupError, PacketConfigurationError) as error:
+                details = f"Verification packet could not be sent: {error}"
+            else:
+                successful = result["status"] == "SUCCESS"
+                details = (
+                    "ICMP verification packet delivered along "
+                    f"{' -> '.join(result['forwarding_path'])}."
+                    if successful
+                    else (
+                        "ICMP verification packet failed: "
+                        f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                    )
+                )
+                if verification_run is None:
+                    verification_run = PacketSimulationRun(
+                        simulation_id=verification_id,
+                        owner_id=current_user.id,
+                        status="RUNNING",
+                        request_data={
+                            "source_device_id": route[0],
+                            "destination_device_id": route[-1],
+                            "protocol": "ICMP",
+                            "packet_size": 64,
+                            "count": threshold,
+                            "verification_for_incident": incident.id,
+                        },
+                        started_at=datetime.fromisoformat(result["started_at"]),
+                    )
+                    db.session.add(verification_run)
+                    db.session.flush()
+                packet = PacketSimulation(
+                    simulation_id=verification_id,
+                    packet_id=packet_id,
+                    source_device_id=route[0],
+                    destination_device_id=route[-1],
+                    source_ip=result["source_ip"],
+                    destination_ip=result["destination_ip"],
+                    protocol="ICMP",
+                    packet_size=64,
+                    initial_ttl=64,
+                    remaining_ttl=result["remaining_ttl"],
+                    random_seed=result["random_seed"],
+                    status=result["status"],
+                    forwarding_path=result["forwarding_path"],
+                    latency_ms=result["latency_ms"],
+                    drop_reason=result["drop_reason"],
+                    started_at=datetime.fromisoformat(result["started_at"]),
+                    completed_at=datetime.fromisoformat(result["completed_at"]),
+                )
+                db.session.add(packet)
+                db.session.flush()
+                for event in result["events"]:
+                    verification_run.event_sequence += 1
+                    event["sequence"] = verification_run.event_sequence
+                    db.session.add(PacketSimulationEvent(
+                        packet_id=packet.id,
+                        sequence=verification_run.event_sequence,
+                        event_type=event["event_type"],
+                        device_id=event["device_id"],
+                        link_id=event["link_id"],
+                        status=event["status"],
+                        message=event["message"],
+                        details=event["details"],
+                        occurred_at=datetime.fromisoformat(event["occurred_at"]),
+                    ))
 
         if successful:
             consecutive_successes += 1
         else:
             consecutive_successes = 0
-            details = "Active route connectivity check failed."
 
         record = RecoveryVerification(
             incident_id=incident.id,
@@ -1482,6 +1736,10 @@ def verify_recovery(incident_id):
         )
         db.session.add(record)
         records.append(record)
+
+    if verification_run is not None:
+        verification_run.status = "COMPLETED"
+        verification_run.completed_at = utcnow()
 
     if consecutive_successes >= threshold:
         verified_ns = time.perf_counter_ns()
@@ -1507,7 +1765,7 @@ def verify_recovery(incident_id):
                 category="NETWORK_RECOVERED",
                 severity="RECOVERY",
                 title="Network recovery verified",
-                description="The active route passed all configured consecutive connectivity checks.",
+                description="Actual ICMP verification packets reached the destination on consecutive checks.",
                 affected_component=incident.affected_component_id,
                 recommended_action="Close the incident after reviewing the recovery timeline.",
                 status="OPEN",
@@ -1522,7 +1780,7 @@ def verify_recovery(incident_id):
                 category="RECOVERY_FAILED",
                 severity="CRITICAL",
                 title="Network recovery failed",
-                description="The active route did not pass the configured recovery verification checks.",
+                description="Actual ICMP verification packets did not reach the destination on every required check.",
                 affected_component=incident.affected_component_id,
                 recommended_action="Escalate for administrator investigation and attempt another available route.",
                 status="OPEN",
@@ -1534,6 +1792,7 @@ def verify_recovery(incident_id):
         {
             "incident": incident.to_dict(),
             "verification": [record.to_dict() for record in records],
+            "simulation_id": verification_id if verification_run else None,
         }
     ), 200
 
@@ -1800,7 +2059,7 @@ def get_topology():
     engine.refresh()
 
     source, destination = _topology_endpoints(engine)
-    primary = engine.shortest_path(source, destination) if source else {"path": [], "available": False}
+    primary = _route_between(engine, source, destination) if source else {"path": [], "available": False}
     routes = engine.all_paths(source, destination) if source else {"paths": [], "available": False}
 
     return jsonify(
@@ -1811,6 +2070,14 @@ def get_topology():
             "primary_route": primary["path"] if primary["available"] else None,
             "active_route": current_app.extensions["friday_active_route"],
             "available_routes": routes["paths"],
+            "routing_tables": [
+                {
+                    "device_id": device_id,
+                    "routes": engine.routing_table(device_id),
+                }
+                for device_id in sorted(engine.graph().nodes)
+            ],
+            "version": _topology_version(),
         }
     )
 
@@ -1837,7 +2104,7 @@ def create_topology_device():
     if not 1 <= len(name) <= 120:
         return jsonify({"error": "Device name must contain 1 to 120 characters"}), 400
     if device_type not in (
-        "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
+        "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DNS_SERVER","DHCP_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
         "SWITCH","L3_SWITCH","CORE_SWITCH","DISTRIBUTION_SWITCH","ACCESS_SWITCH","HUB","BRIDGE","ROUTER","CORE_ROUTER","EDGE_ROUTER","WIRELESS_ROUTER","GATEWAY",
         "FIREWALL","NGFW","IDS","IPS","VPN_GATEWAY","SECURITY_APPLIANCE","LOAD_BALANCER","ACCESS_POINT","WIRELESS_CONTROLLER","SMARTPHONE","TABLET","WIRELESS_LAPTOP",
         "CLOUD","INTERNET","ISP","MODEM","NAS","DATACENTRE","VIRTUAL_MACHINE","CONTAINER_HOST","CUSTOM"
@@ -1851,6 +2118,16 @@ def create_topology_device():
         return jsonify({"error": "Position must contain numeric x and y values"}), 400
     if properties is not None and not isinstance(properties, dict):
         return jsonify({"error": "Device properties must be a JSON object"}), 400
+    from .network.configuration import (
+        DuplicateIPAddressError,
+        validate_device_configuration,
+    )
+    try:
+        validate_device_configuration(ip_address, properties or {})
+    except DuplicateIPAddressError as error:
+        return jsonify({"error": str(error)}), 409
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
 
     device = NetworkDevice(
         device_id=device_id,
@@ -1892,6 +2169,24 @@ def update_topology_device(device_database_id):
     if device is None:
         return jsonify({"error": "Device not found"}), 404
 
+    next_ip_address = payload.get("ip_address", device.ip_address)
+    next_ip_address = str(next_ip_address).strip() if next_ip_address else None
+    next_properties = payload.get("properties", device.properties or {})
+    from .network.configuration import (
+        DuplicateIPAddressError,
+        validate_device_configuration,
+    )
+    try:
+        validate_device_configuration(
+            next_ip_address,
+            next_properties,
+            device.device_id,
+        )
+    except DuplicateIPAddressError as error:
+        return jsonify({"error": str(error)}), 409
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
     if "name" in payload:
         name = str(payload["name"]).strip()
         if not 1 <= len(name) <= 120:
@@ -1900,7 +2195,7 @@ def update_topology_device(device_database_id):
     if "device_type" in payload:
         device_type = str(payload["device_type"]).strip().upper()
         if device_type not in (
-            "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
+            "HOST","LAPTOP","WORKSTATION","SERVER","FILE_SERVER","WEB_SERVER","DNS_SERVER","DHCP_SERVER","DATABASE_SERVER","APPLICATION_SERVER","PRINTER","IP_PHONE","CAMERA","IOT_DEVICE",
             "SWITCH","L3_SWITCH","CORE_SWITCH","DISTRIBUTION_SWITCH","ACCESS_SWITCH","HUB","BRIDGE","ROUTER","CORE_ROUTER","EDGE_ROUTER","WIRELESS_ROUTER","GATEWAY",
             "FIREWALL","NGFW","IDS","IPS","VPN_GATEWAY","SECURITY_APPLIANCE","LOAD_BALANCER","ACCESS_POINT","WIRELESS_CONTROLLER","SMARTPHONE","TABLET","WIRELESS_LAPTOP",
             "CLOUD","INTERNET","ISP","MODEM","NAS","DATACENTRE","VIRTUAL_MACHINE","CONTAINER_HOST","CUSTOM"
@@ -1908,7 +2203,7 @@ def update_topology_device(device_database_id):
             return jsonify({"error": "Unsupported device type"}), 400
         device.device_type = device_type
     if "ip_address" in payload:
-        device.ip_address = str(payload["ip_address"]).strip() if payload["ip_address"] else None
+        device.ip_address = next_ip_address
     if "location" in payload:
         device.location = str(payload["location"]).strip() if payload["location"] else None
     if "position" in payload:
@@ -1918,9 +2213,7 @@ def update_topology_device(device_database_id):
         device.position_x = float(position["x"])
         device.position_y = float(position["y"])
     if "properties" in payload:
-        if not isinstance(payload["properties"], dict):
-            return jsonify({"error": "Device properties must be a JSON object"}), 400
-        device.properties = payload["properties"]
+        device.properties = next_properties
     if "status" in payload:
         status = str(payload["status"]).strip().upper()
         if status not in ("HEALTHY", "DEGRADED", "FAILURE_SUSPECTED", "FAILURE_CONFIRMED", "RECOVERING", "RECOVERED", "RECOVERY_FAILED", "UNRESOLVED"):
@@ -2307,6 +2600,8 @@ def load_topology_snapshot(snapshot_id):
         "RECOVERY_FAILED",
         "UNRESOLVED",
     }
+    from .network.configuration import validate_ip_configuration
+    snapshot_addresses = {}
     for item in devices:
         if not isinstance(item, dict):
             return jsonify({"error": "Snapshot contains an invalid device"}), 400
@@ -2326,18 +2621,34 @@ def load_topology_snapshot(snapshot_id):
             or device_id in device_ids
         ):
             return jsonify({"error": "Snapshot contains invalid or duplicate device data"}), 400
+        ip_address = item.get("ip_address")
+        properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        try:
+            parsed_ip = validate_ip_configuration(ip_address, properties)
+        except ValueError as error:
+            return jsonify({"error": f"Snapshot device {device_id}: {error}"}), 400
+        if parsed_ip is not None:
+            address_key = str(parsed_ip)
+            if address_key in snapshot_addresses:
+                return jsonify({
+                    "error": (
+                        f"Snapshot has duplicate IP address {address_key} on devices "
+                        f"{snapshot_addresses[address_key]} and {device_id}."
+                    )
+                }), 400
+            snapshot_addresses[address_key] = device_id
         device_ids.add(device_id)
         restored_devices.append(
             NetworkDevice(
                 device_id=device_id,
                 name=name,
                 device_type=device_type,
-                ip_address=item.get("ip_address"),
+                ip_address=ip_address,
                 location=item.get("location"),
                 status=status,
                 position_x=float(item.get("position", {}).get("x", 0)) if isinstance(item.get("position"), dict) else 0,
                 position_y=float(item.get("position", {}).get("y", 0)) if isinstance(item.get("position"), dict) else 0,
-                properties=item.get("properties") if isinstance(item.get("properties"), dict) else {},
+                properties=properties,
             )
         )
 
@@ -2420,7 +2731,7 @@ def admin_dashboard():
     health = calculate_network_health()
     metrics["network_health"] = health["status"]
     source, destination = _topology_endpoints(engine)
-    primary = engine.shortest_path(source, destination) if source else {"path": [], "available": False}
+    primary = _route_between(engine, source, destination) if source else {"path": [], "available": False}
     routes = engine.all_paths(source, destination) if source else {"paths": [], "available": False}
     alerts = db.session.scalars(
         select(Alert).order_by(Alert.created_at.desc()).limit(6)
@@ -2462,6 +2773,22 @@ def admin_dashboard():
             "notifications": [alert.to_dict() for alert in alerts],
         }
     )
+
+
+@api_bp.get("/routing/tables")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def get_routing_tables():
+    engine = _network_engine()
+    engine.refresh()
+    return jsonify({
+        "tables": [
+            {
+                "device_id": device_id,
+                "routes": engine.routing_table(device_id),
+            }
+            for device_id in sorted(engine.graph().nodes)
+        ]
+    })
 
 
 @api_bp.get("/admin/audit")
@@ -2543,6 +2870,7 @@ def admin_update_user(user_id):
         return jsonify({"error": "User not found"}), 404
 
     changes = []
+    access_changed = False
 
     if "role" in payload:
         role_name = payload["role"]
@@ -2553,6 +2881,7 @@ def admin_update_user(user_id):
             return jsonify({"error": "Role is not initialized"}), 503
         if user.role_id != role.id:
             user.role = role
+            access_changed = True
             changes.append(f"role={role_name}")
 
     if "active" in payload:
@@ -2560,6 +2889,7 @@ def admin_update_user(user_id):
             return jsonify({"error": "Active must be a boolean"}), 400
         if user.active != payload["active"]:
             user.active = payload["active"]
+            access_changed = True
             changes.append(f"active={payload['active']}")
 
     if changes:
@@ -2573,6 +2903,10 @@ def admin_update_user(user_id):
             )
         )
         db.session.commit()
+        if access_changed:
+            from .realtime import revoke_simulation_room_access
+
+            revoke_simulation_room_access(user.id)
 
     return jsonify({"user": user.to_dict()})
 

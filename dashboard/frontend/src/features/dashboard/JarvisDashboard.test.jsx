@@ -38,18 +38,14 @@ describe("FRIDAY dashboard implementation", () => {
     );
     expect(shell).toContain("No alerts recorded.");
     expect(shell).toContain("No network incidents recorded.");
-    expect(shell).toContain("No packet events available.");
-    expect(dashboard).toContain("metrics?.packet_event_count");
+    expect(shell).toContain("No traffic observations with packet counts available.");
+    expect(dashboard).toContain("metrics?.packet_count_observations");
     expect(dashboard).toContain("metrics?.traffic_observation_count");
     expect(dashboard).toContain("metrics?.detected_anomalies ?? \"—\"");
-    expect(topology).toContain("No network topology imported");
+    expect(topology).toContain("Device library");
   });
 
-  it("includes Cisco controls in topology and the premium palette", () => {
-    const shell = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
-      "utf8",
-    );
+  it("provides a native topology builder without external simulator controls", () => {
     const dashboard = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
@@ -58,15 +54,33 @@ describe("FRIDAY dashboard implementation", () => {
       path.resolve(process.cwd(), "src/styles/tokens.css"),
       "utf8",
     );
-    expect(shell).not.toContain('packet-tracer" ?');
-    expect(dashboard).not.toContain('section="packet-tracer"');
     const topology = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
       "utf8",
     );
-    expect(topology).toContain("Open Cisco Packet Tracer");
-    expect(topology).toContain("Import Cisco file");
-    expect(topology).not.toContain("Device Library");
-    expect(tokens).toContain("--color-bg: #080D19");
+    expect(topology).not.toContain("/api/integrations/");
+    expect(dashboard).not.toContain("EXTERNAL NETWORK SIMULATOR");
+    expect(topology).toContain("application/friday-device");
+    expect(topology).toContain("/api/topology/import");
+    expect(topology).toContain("Connect devices by dragging between their handles.");
+    expect(tokens).toContain("--color-bg: #F5F7FB");
+  });
+
+  it("uses backend events for live ICMP playback and simulation controls", () => {
+    const simulation = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/PacketSimulationView.jsx"),
+      "utf8",
+    );
+    const dashboard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
+      "utf8",
+    );
+    expect(simulation).toContain('"/api/simulation/packets"');
+    expect(simulation).toContain("Simulation event timeline");
+    expect(simulation).toContain('"simulation:event"');
+    expect(simulation).toContain("LINK_TRANSMISSION_STARTED");
+    expect(simulation).toContain("Step event");
+    expect(simulation).toContain("controlSimulation(\"pause\")");
+    expect(dashboard).toContain('label: "Packet Simulation"');
   });
 });

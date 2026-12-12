@@ -14,10 +14,19 @@ from .cli import register_cli
 from .config import AppConfig
 from .extensions import db, login_manager, socketio
 from .errors import register_error_handlers
-from .models import Role, User
+from .models import (
+    PacketSimulation,
+    PacketSimulationEvent,
+    PacketSimulationRun,
+    Role,
+    User,
+    utcnow,
+)
 from .network import NetworkEngine
 from .network.monitoring import MonitoringService
 from .network.adapters import RealNetworkAdapter, SimulationAdapter
+from .network.simulation_manager import PacketSimulationManager
+from . import realtime
 
 
 def create_app(test_config=None):
@@ -58,7 +67,6 @@ def create_app(test_config=None):
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(api_bp, url_prefix="/api")
-    from . import realtime
     register_error_handlers(app)
     register_cli(app)
 
@@ -97,8 +105,43 @@ def create_app(test_config=None):
                 db.session.add(Role(name=role_name))
         db.session.commit()
 
+        interrupted_runs = db.session.scalars(
+            select(PacketSimulationRun).where(
+                PacketSimulationRun.status.in_(("QUEUED", "RUNNING", "PAUSED"))
+            )
+        ).all()
+        for run in interrupted_runs:
+            run.status = "FAILED"
+            run.error = "Worker state was interrupted by server restart; execution was not resumed."
+            run.completed_at = utcnow()
+            packets = db.session.scalars(
+                select(PacketSimulation).where(
+                    PacketSimulation.simulation_id == run.simulation_id,
+                    PacketSimulation.status.not_in(("DELIVERED", "FAILED", "DROPPED", "CANCELLED")),
+                )
+            ).all()
+            for packet in packets:
+                packet.status = "FAILED"
+                packet.drop_reason = "SERVER_RESTARTED"
+                packet.completed_at = utcnow()
+                run.event_sequence += 1
+                db.session.add(PacketSimulationEvent(
+                    packet_id=packet.id,
+                    sequence=run.event_sequence,
+                    event_type="PACKET_FAILED",
+                    device_id=None,
+                    link_id=None,
+                    status="FAILED",
+                    message="Packet execution stopped because the server restarted.",
+                    details={"drop_reason": "SERVER_RESTARTED"},
+                    occurred_at=utcnow(),
+                ))
+        if interrupted_runs:
+            db.session.commit()
+
         app.extensions["friday_network_engine"] = NetworkEngine()
         app.extensions["friday_active_route"] = None
+        app.extensions["friday_simulation_manager"] = PacketSimulationManager()
 
     app.extensions["friday_monitoring"] = MonitoringService(
         app,
@@ -129,6 +172,7 @@ def create_app(test_config=None):
 
     monitoring = app.extensions["friday_monitoring"]
     atexit.register(monitoring.stop)
+    atexit.register(app.extensions["friday_simulation_manager"].shutdown)
     if app.config.get("MONITORING_AUTOSTART", True) and not app.testing:
         monitoring.start()
 

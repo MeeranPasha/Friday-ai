@@ -3,7 +3,7 @@
   grid-template-columns: 220px minmax(0, 1fr);
   min-height: 100vh;
   background:
-    radial-gradient(circle at 80% 12%, rgba(85, 217, 255, 0.08), transparent 22rem),
+    radial-gradient(circle at 80% 12%, rgba(37, 99, 235, 0.05), transparent 22rem),
     var(--color-bg);
 }
 
@@ -18,7 +18,7 @@
   padding: 24px 16px;
   overflow-y: auto;
   border-right: 1px solid var(--color-border);
-  background: rgba(7, 15, 27, 0.82);
+  background: #FFFFFF;
 }
 
 .dashboard-brand {
@@ -799,6 +799,48 @@
   .dashboard-user div {
     display: grid;
   }
+}
+
+.fr-app .analytics-toolbar select,
+.fr-app .analytics-toolbar a,
+.fr-app .record-actions button,
+.fr-app .report-panel a,
+.fr-app .monitoring-controls button,
+.fr-app .settings-toggle button {
+  color: #1D4ED8;
+  background: #EFF6FF;
+  border-color: #BFDBFE;
+}
+
+.fr-app .analytics-toolbar select:focus,
+.fr-app .record-actions button:hover,
+.fr-app .report-panel a:hover,
+.fr-app .monitoring-controls button:hover:not(:disabled) {
+  border-color: #60A5FA;
+  background: #DBEAFE;
+}
+
+.fr-app .analytics-toolbar select,
+.fr-app .login-field input {
+  color: #172B4D;
+}
+
+.fr-app .settings-toggle {
+  border-color: #E2E8F0;
+  background: #F8FAFC;
+}
+
+.fr-app .dashboard-message {
+  color: #166534;
+  background: #F0FDF4;
+  border-color: #BBF7D0;
+}
+
+.fr-app .dashboard-error,
+.fr-app .monitoring-error {
+  color: #991B1B;
+  background: #FEF2F2;
+  border-color: #FECACA;
 }
 
 @media (max-width: 520px) {

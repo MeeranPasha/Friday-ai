@@ -12,7 +12,7 @@ from ..models import (
     RecoveryVerification,
     utcnow,
 )
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from .engine import NetworkEngine
 from .state import (
     auto_resolve_enabled,
@@ -88,12 +88,17 @@ class MonitoringService:
 
             devices = db.session.scalars(select(NetworkDevice)).all()
             for device in devices:
-                status = "FAILED" if device.status in FAILED_STATES else "HEALTHY"
+                if device.status in FAILED_STATES:
+                    status = "FAILED"
+                elif device.status in {"UNOBSERVED", "UNKNOWN"}:
+                    status = "UNKNOWN"
+                else:
+                    status = "HEALTHY"
                 key = ("DEVICE", device.device_id)
                 status = self._confirm_status(key, status)
                 if status == "FAILED":
                     confirmed_failures.append((key[0], key[1], None))
-                else:
+                elif status == "HEALTHY":
                     recovered_components.append(key)
                 observation = MonitoringObservation(
                     component_type="DEVICE",
@@ -107,7 +112,9 @@ class MonitoringService:
             for link in links:
                 status = (
                     "FAILED"
-                    if link.status in FAILED_STATES or link.administrative_state != "UP"
+                    if link.status in FAILED_STATES or link.administrative_state in {"DOWN", "SHUTDOWN"}
+                    else "UNKNOWN"
+                    if link.status in {"UNOBSERVED", "UNKNOWN"} or link.administrative_state == "UNKNOWN"
                     else "HEALTHY"
                 )
                 key = ("LINK", f"{link.source_id}-{link.target_id}")
@@ -116,7 +123,7 @@ class MonitoringService:
                     confirmed_failures.append(
                         (key[0], key[1], (link.source_id, link.target_id))
                     )
-                else:
+                elif status == "HEALTHY":
                     recovered_components.append(key)
                 observation = MonitoringObservation(
                     component_type="LINK",
@@ -362,8 +369,33 @@ class MonitoringService:
 
         for incident in recovering:
             route = incident.active_route or incident.backup_route
+            route_observed = bool(route and len(route) >= 2)
+            if route_observed:
+                route_devices = db.session.scalars(
+                    select(NetworkDevice).where(NetworkDevice.device_id.in_(route))
+                ).all()
+                route_observed = (
+                    len(route_devices) == len(route)
+                    and all(device.status not in {"UNOBSERVED", "UNKNOWN"} for device in route_devices)
+                )
+            if route_observed:
+                for index in range(len(route) - 1):
+                    route_link = db.session.scalar(
+                        select(NetworkLink).where(
+                            or_(
+                                (NetworkLink.source_id == route[index])
+                                & (NetworkLink.target_id == route[index + 1]),
+                                (NetworkLink.source_id == route[index + 1])
+                                & (NetworkLink.target_id == route[index]),
+                            )
+                        )
+                    )
+                    if route_link is None or route_link.status in {"UNOBSERVED", "UNKNOWN"}:
+                        route_observed = False
+                        break
             successful = bool(
-                route
+                route_observed
+                and route
                 and len(route) >= 2
                 and all(graph.has_node(node) for node in route)
                 and all(

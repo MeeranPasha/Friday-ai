@@ -1,7 +1,20 @@
 from sqlalchemy import select
 
 from src.app.extensions import db
-from src.app.models import User
+from src.app.models import NetworkDevice, User
+
+
+def configure_recovery_endpoints(client):
+    with client.application.app_context():
+        source = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        )
+        destination = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        source.ip_address = "192.0.2.1/24"
+        destination.ip_address = "192.0.2.2/24"
+        db.session.commit()
 
 
 def login(client, username, password, remember=False):
@@ -356,6 +369,7 @@ def test_manual_incident_resolution_requires_a_note(client):
 
 
 def test_auto_resolve_requires_verified_recovery_and_is_admin_only(client):
+    configure_recovery_endpoints(client)
     analyst = login(client, "analyst", "AnalystPassword123!")
     denied = client.put(
         "/api/settings/auto-resolve",
@@ -389,6 +403,7 @@ def test_auto_resolve_requires_verified_recovery_and_is_admin_only(client):
 
 
 def test_link_failover_can_be_verified(client):
+    configure_recovery_endpoints(client)
     login_response = login(client, "admin", "AdminPassword123!")
     token = login_response.json["csrf_token"]
 
@@ -434,6 +449,7 @@ def test_failed_device_recovery_is_recorded(client):
 
 
 def test_recovery_metrics_use_persisted_records(client):
+    configure_recovery_endpoints(client)
     login_response = login(client, "admin", "AdminPassword123!")
     token = login_response.json["csrf_token"]
 
@@ -458,6 +474,7 @@ def test_recovery_metrics_use_persisted_records(client):
 
 
 def test_confirmed_failure_and_recovery_create_actual_alerts(client):
+    configure_recovery_endpoints(client)
     login_response = login(client, "admin", "AdminPassword123!")
     token = login_response.json["csrf_token"]
 
