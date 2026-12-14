@@ -565,6 +565,7 @@ def iter_packet_events(
                 "next_hop": next_hop,
                 "interface_id": interface_id,
                 "latency_ms": link.latency_ms or 0,
+                "packet_size": packet_size,
                 "configured_packet_loss_pct": packet_loss,
             },
         )

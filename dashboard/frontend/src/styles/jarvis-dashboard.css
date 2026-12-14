@@ -258,6 +258,12 @@ position:relative;min-height:100vh;color:var(--txt);font-family:var(--body);font
 :where(.fr-app) .chip{padding:5px 9px;border-radius:6px;border:1px solid var(--line2);background:rgba(6,20,38,.6);color:var(--mut);font:600 10px var(--mono);letter-spacing:.05em;cursor:pointer;transition:.2s}
 :where(.fr-app) .chip:hover{color:var(--txt);border-color:var(--line)}
 :where(.fr-app) .chip.on{color:#fff;border-color:var(--c,var(--cyan));background:rgba(34,230,255,.14)}
+:where(.fr-app) .chip:focus-visible,
+:where(.fr-app) .hnav button:focus-visible,
+:where(.fr-app) .cbtn:focus-visible,
+:where(.fr-app) .icon-btn:focus-visible{outline:3px solid #93C5FD;outline-offset:3px}
+:where(.fr-app) .sev{border:1px solid color-mix(in srgb,var(--c) 75%,#fff 25%);text-shadow:0 1px 1px rgba(0,0,0,.35)}
+:where(.fr-app) .tbl tbody tr[data-severity="CRITICAL"]{background:rgba(255,59,78,.055)}
 :where(.fr-app) .livebtn{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:6px;border:1px solid rgba(255,176,32,.5);background:rgba(255,176,32,.08);color:#ffd37a;font:600 10px var(--mono);letter-spacing:.08em;cursor:pointer}
 :where(.fr-app) .livebtn i{width:7px;height:7px;border-radius:50%;background:var(--warn);animation:blink 1.2s infinite}
 :where(.fr-app) .livebtn.paused i{animation:none;background:var(--dim)}

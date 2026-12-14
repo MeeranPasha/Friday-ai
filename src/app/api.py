@@ -675,6 +675,99 @@ def create_traffic_observation():
     return jsonify({"observation": observation.to_dict()}), 201
 
 
+@api_bp.post("/simulation/packets/<packet_id>/flow/predict")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def predict_simulated_packet_flow(packet_id):
+    packet = db.session.scalar(
+        select(PacketSimulation)
+        .join(PacketSimulationRun, PacketSimulationRun.simulation_id == PacketSimulation.simulation_id)
+        .where(PacketSimulation.packet_id == packet_id)
+    )
+    if packet is None:
+        return jsonify({"error": "Packet simulation not found"}), 404
+    run = db.session.scalar(
+        select(PacketSimulationRun).where(
+            PacketSimulationRun.simulation_id == packet.simulation_id
+        )
+    )
+    is_admin = current_user.role and current_user.role.name == "ADMINISTRATOR"
+    if run is None or (not is_admin and run.owner_id != current_user.id):
+        return jsonify({"error": "You do not have access to this packet flow"}), 403
+    if packet.status not in {"DELIVERED", "SUCCESS", "FAILED", "DROPPED", "CANCELLED"}:
+        return jsonify({"error": "The simulated flow is not completed"}), 409
+
+    duration_ms = max(
+        0.0,
+        (packet.completed_at - packet.started_at).total_seconds() * 1000,
+    )
+    delivered = packet.status in {"DELIVERED", "SUCCESS"}
+    forward_packets = 1
+    reverse_packets = 1 if delivered else 0
+    total_bytes = packet.packet_size
+    flow_packet_rate = (
+        (forward_packets + reverse_packets) * 1000 / duration_ms
+        if duration_ms > 0
+        else float(forward_packets + reverse_packets)
+    )
+    flow_byte_rate = (
+        total_bytes * 1000 / duration_ms
+        if duration_ms > 0
+        else float(total_bytes)
+    )
+
+    observation = TrafficObservation(
+        source_type="SIMULATED_FLOW",
+        collection_status="VALID",
+        source_address=packet.source_ip,
+        destination_address=packet.destination_ip,
+        protocol=packet.protocol,
+        flow_duration_ms=round(duration_ms, 3),
+        total_forward_packets=forward_packets,
+        total_backward_packets=reverse_packets,
+        packets_sent=forward_packets,
+        packets_received=reverse_packets,
+        total_bytes=total_bytes,
+        packet_size_mean=float(packet.packet_size),
+        packet_size_std=0.0,
+        flow_packet_rate=round(flow_packet_rate, 6),
+        flow_byte_rate=round(flow_byte_rate, 6),
+        inter_arrival_mean_ms=round(duration_ms, 3),
+        tcp_flag_count=0,
+        features={
+            "packet_id": packet.packet_id,
+            "simulation_id": packet.simulation_id,
+            "forwarding_path": packet.forwarding_path or [],
+            "drop_reason": packet.drop_reason,
+            "completed_from_simulation_engine": True,
+        },
+    )
+    db.session.add(observation)
+    db.session.flush()
+    db.session.commit()
+    db.session.refresh(observation)
+
+    from .ml.service import predict
+    try:
+        prediction = predict(current_app, observation, "SIMULATED_FLOW")
+    except ValueError as error:
+        return jsonify({
+            "error": str(error),
+            "observation": observation.to_dict(),
+            "supported": False,
+            "message": "This flow was recorded, but the existing Isolation Forest model could not process it.",
+        }), 409
+    except Exception:
+        current_app.logger.exception("Simulated flow prediction failed.")
+        return jsonify({"error": "Model prediction failed"}), 500
+
+    db.session.commit()
+    return jsonify({
+        "flow": observation.to_dict(),
+        "prediction": prediction,
+        "supported": True,
+    }), 200
+
+
 @api_bp.get("/traffic/observations")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def list_traffic_observations():
@@ -1611,6 +1704,75 @@ def simulate_failure():
     if not isinstance(payload, dict):
         return jsonify({"error": "A JSON object is required"}), 400
 
+    scenario = str(payload.get("scenario", "")).strip().upper()
+    if scenario:
+        supported_scenarios = {
+            "ROUTER_FAILURE",
+            "LINK_FAILURE",
+            "INTERFACE_SHUTDOWN",
+            "DEVICE_UNAVAILABLE",
+            "HIGH_LATENCY",
+            "PACKET_LOSS",
+            "CONGESTION",
+            "LINK_RESTORATION",
+        }
+        if scenario not in supported_scenarios:
+            return jsonify({"error": "Unsupported automatic failure scenario"}), 400
+        if scenario == "LINK_RESTORATION":
+            link = db.session.scalar(
+                select(NetworkLink).where(
+                    or_(
+                        NetworkLink.status.in_(FAILED_COMPONENT_STATES),
+                        NetworkLink.administrative_state.in_(("DOWN", "SHUTDOWN")),
+                    )
+                ).limit(1)
+            )
+            if link is None:
+                return jsonify({"error": "No failed link is available to restore"}), 409
+            link.status = "HEALTHY"
+            link.administrative_state = "UP"
+            db.session.commit()
+            _network_engine().refresh()
+            current_app.extensions["friday_active_route"] = None
+            return jsonify({
+                "restored": True,
+                "scenario": scenario,
+                "link_id": link.id,
+                "link": link.to_dict(),
+            }), 200
+        if scenario in {"ROUTER_FAILURE", "DEVICE_UNAVAILABLE"}:
+            device = db.session.scalar(
+                select(NetworkDevice).where(
+                    NetworkDevice.device_type.in_((
+                        "ROUTER", "CORE_ROUTER", "EDGE_ROUTER",
+                        "WIRELESS_ROUTER", "L3_SWITCH", "CORE_SWITCH",
+                    ))
+                ).limit(1)
+            )
+            if device is None:
+                device = db.session.scalar(select(NetworkDevice).limit(1))
+            if device is None:
+                return jsonify({"error": "No device is available for this scenario"}), 404
+            payload["component_type"] = "DEVICE"
+            payload["component_id"] = device.device_id
+        else:
+            link = db.session.scalar(select(NetworkLink).limit(1))
+            if link is None:
+                return jsonify({"error": "No link is available for this scenario"}), 404
+            payload["component_type"] = "LINK"
+            payload["link_id"] = link.id
+            payload["component_id"] = f"{link.source_id}-{link.target_id}"
+            if scenario == "INTERFACE_SHUTDOWN":
+                link.administrative_state = "SHUTDOWN"
+            if scenario == "HIGH_LATENCY":
+                link.latency_ms = max(float(link.latency_ms or 0), 1000)
+            if scenario == "PACKET_LOSS":
+                link.packet_loss = 100
+            if scenario == "CONGESTION":
+                link.queue_capacity = 1
+                link.bandwidth = "10kbps"
+            db.session.commit()
+
     component_type = str(payload.get("component_type", "")).strip().upper()
     component_id = str(payload.get("component_id", "")).strip()
     if component_type not in ("DEVICE", "LINK"):
@@ -2084,6 +2246,13 @@ def analytics_trends():
         days = min(365, max(1, int(request.args.get("days", "30"))))
     except ValueError:
         return jsonify({"error": "Days must be an integer"}), 400
+    simulation_id = str(request.args.get("simulation_id", "")).strip() or None
+    source_device = str(request.args.get("source", "")).strip() or None
+    destination_device = str(request.args.get("destination", "")).strip() or None
+    protocol = str(request.args.get("protocol", "")).strip().upper() or None
+    device_id = str(request.args.get("device", "")).strip() or None
+    link_id = request.args.get("link")
+    event_type = str(request.args.get("event_type", "")).strip().upper() or None
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     incidents = db.session.scalars(
@@ -2117,14 +2286,174 @@ def analytics_trends():
         for observation in monitoring
     ]
 
+    packet_query = select(PacketSimulation).join(PacketSimulation.events)
+    packet_query = packet_query.where(PacketSimulation.started_at >= cutoff)
+    if simulation_id:
+        packet_query = packet_query.where(PacketSimulation.simulation_id == simulation_id)
+    if source_device:
+        packet_query = packet_query.where(PacketSimulation.source_device_id == source_device)
+    if destination_device:
+        packet_query = packet_query.where(PacketSimulation.destination_device_id == destination_device)
+    if protocol:
+        packet_query = packet_query.where(PacketSimulation.protocol == protocol)
+    packets = db.session.scalars(packet_query.distinct()).all()
+
+    event_query = select(PacketSimulationEvent).join(PacketSimulation)
+    event_query = event_query.where(PacketSimulationEvent.occurred_at >= cutoff)
+    if simulation_id:
+        event_query = event_query.where(PacketSimulation.simulation_id == simulation_id)
+    if source_device:
+        event_query = event_query.where(PacketSimulation.source_device_id == source_device)
+    if destination_device:
+        event_query = event_query.where(PacketSimulation.destination_device_id == destination_device)
+    if protocol:
+        event_query = event_query.where(PacketSimulation.protocol == protocol)
+    if device_id:
+        event_query = event_query.where(PacketSimulationEvent.device_id == device_id)
+    if link_id:
+        try:
+            event_query = event_query.where(PacketSimulationEvent.link_id == int(link_id))
+        except (TypeError, ValueError):
+            return jsonify({"error": "link must be an integer"}), 400
+    if event_type:
+        event_query = event_query.where(PacketSimulationEvent.event_type == event_type)
+    events = db.session.scalars(event_query.order_by(PacketSimulationEvent.occurred_at.asc())).all()
+
+    total_packets = len(packets)
+    delivered = sum(packet.status in {"DELIVERED", "SUCCESS"} for packet in packets)
+    dropped = sum(packet.status in {"DROPPED", "FAILED"} for packet in packets)
+    total_bytes = sum(packet.packet_size for packet in packets if packet.status in {"DELIVERED", "SUCCESS"})
+    elapsed_seconds = max(
+        0.001,
+        sum(
+            max(0.001, (packet.completed_at - packet.started_at).total_seconds())
+            for packet in packets
+        ),
+    )
+    latencies = [packet.latency_ms for packet in packets if packet.latency_ms is not None]
+    protocol_distribution = {}
+    throughput_trends = {}
+    loss_trends = {}
+    latency_trends = {}
+    congestion_history = []
+    for packet in packets:
+        protocol_distribution[packet.protocol] = protocol_distribution.get(packet.protocol, 0) + 1
+        date_key = packet.started_at.date().isoformat()
+        bucket = throughput_trends.setdefault(date_key, {"delivered_bytes": 0, "packets": 0})
+        if packet.status in {"DELIVERED", "SUCCESS"}:
+            bucket["delivered_bytes"] += packet.packet_size
+        bucket["packets"] += 1
+        loss_trends.setdefault(date_key, {"delivered": 0, "dropped": 0})
+        if packet.status in {"DELIVERED", "SUCCESS"}:
+            loss_trends[date_key]["delivered"] += 1
+        if packet.status in {"DROPPED", "FAILED"}:
+            loss_trends[date_key]["dropped"] += 1
+        latency_trends.setdefault(date_key, []).append(packet.latency_ms)
+    latency_trends = {
+        date_key: round(sum(values) / len(values), 3) if values else None
+        for date_key, values in latency_trends.items()
+    }
+    for event in events:
+        if event.event_type in {"CONGESTION_DETECTED", "PACKET_DROPPED", "PACKET_QUEUED"}:
+            congestion_history.append(event.to_dict())
+
     return jsonify(
         {
             "days": days,
+            "filters": {
+                "simulation_id": simulation_id,
+                "source": source_device,
+                "destination": destination_device,
+                "protocol": protocol,
+                "device": device_id,
+                "link": int(link_id) if link_id and link_id.isdigit() else None,
+                "event_type": event_type,
+            },
+            "global": {
+                "total_packets": total_packets,
+                "delivered_packets": delivered,
+                "dropped_packets": dropped,
+                "packet_delivery_ratio_pct": round(delivered / total_packets * 100, 3) if total_packets else None,
+                "packet_loss_pct": round(dropped / total_packets * 100, 3) if total_packets else None,
+                "total_bytes": total_bytes,
+                "throughput_bps": round(total_bytes * 8 / elapsed_seconds, 3),
+                "average_latency_ms": round(sum(latencies) / len(latencies), 3) if latencies else None,
+                "minimum_latency_ms": round(min(latencies), 3) if latencies else None,
+                "maximum_latency_ms": round(max(latencies), 3) if latencies else None,
+                "congestion_events": sum(event.event_type == "CONGESTION_DETECTED" for event in events),
+                "active_incidents": sum(
+                    incident.status in ACTIVE_INCIDENT_STATES
+                    for incident in incidents
+                ),
+            },
+            "protocol_distribution": protocol_distribution,
+            "throughput_trends": throughput_trends,
+            "packet_loss_trends": loss_trends,
+            "latency_trends": latency_trends,
+            "congestion_history": congestion_history,
             "severity_distribution": severity_distribution,
             "recovery_trends": recovery_trends,
             "health_history": health_history,
         }
     )
+
+
+@api_bp.get("/analytics/metrics")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def analytics_metrics():
+    devices = db.session.scalars(select(NetworkDevice)).all()
+    links = db.session.scalars(select(NetworkLink)).all()
+    packets = db.session.scalars(select(PacketSimulation)).all()
+    events = db.session.scalars(select(PacketSimulationEvent)).all()
+
+    device_metrics = []
+    for device in devices:
+        sent = sum(packet.source_device_id == device.device_id for packet in packets)
+        received = sum(packet.destination_device_id == device.device_id and packet.status in {"DELIVERED", "SUCCESS"} for packet in packets)
+        forwarded = sum(event.event_type == "PACKET_FORWARDED" and event.device_id == device.device_id for event in events)
+        dropped = sum(event.event_type == "PACKET_DROPPED" and event.device_id == device.device_id for event in events)
+        traffic_volume = sum(packet.packet_size for packet in packets if packet.source_device_id == device.device_id)
+        device_metrics.append({
+            "device_id": device.device_id,
+            "name": device.name,
+            "packets_sent": sent,
+            "packets_received": received,
+            "packets_forwarded": forwarded,
+            "packets_dropped": dropped,
+            "traffic_volume_bytes": traffic_volume,
+            "status": device.status,
+        })
+
+    link_metrics = []
+    for link in links:
+        link_events = [event for event in events if event.link_id == link.id]
+        transmitted = sum(
+            event.details.get("packet_size", 0)
+            for event in link_events
+            if event.event_type == "LINK_TRAVERSED"
+        )
+        packet_transmissions = sum(event.event_type == "LINK_TRAVERSED" for event in link_events)
+        drops = sum(event.event_type == "PACKET_DROPPED" for event in link_events)
+        queue_events = [event for event in link_events if event.event_type == "PACKET_QUEUED"]
+        congestion_events = sum(event.event_type == "CONGESTION_DETECTED" for event in link_events)
+        queue_waits = [event.details.get("queue_wait_ms", 0) for event in queue_events]
+        link_metrics.append({
+            "link_id": link.id,
+            "source": link.source_id,
+            "target": link.target_id,
+            "bandwidth": link.bandwidth,
+            "queue_capacity": link.queue_capacity,
+            "bytes_transmitted": transmitted,
+            "packets_transmitted": packet_transmissions,
+            "packet_drops": drops,
+            "average_queue_wait_ms": round(sum(queue_waits) / len(queue_waits), 3) if queue_waits else None,
+            "congestion_status": "CONGESTED" if congestion_events else "NORMAL",
+            "congestion_events": congestion_events,
+            "link_status": link.status,
+            "administrative_state": link.administrative_state,
+        })
+
+    return jsonify({"devices": device_metrics, "links": link_metrics}), 200
 
 
 @api_bp.get("/reports/incidents.csv")
@@ -2666,6 +2995,92 @@ def update_topology_link(link_id):
     db.session.commit()
     _network_engine().refresh()
     return jsonify({"link": link.to_dict()})
+
+
+@api_bp.post("/simulation/reset")
+@roles_required("ADMINISTRATOR")
+def reset_simulation_scenario():
+    manager = current_app.extensions.get("friday_simulation_manager")
+    if manager is not None:
+        manager.shutdown(wait=True, timeout_seconds=5)
+
+    active_runs = db.session.scalars(
+        select(PacketSimulationRun).where(
+            PacketSimulationRun.status.in_(("QUEUED", "RUNNING", "PAUSED", "STOPPING"))
+        )
+    ).all()
+    for run in active_runs:
+        run.status = "CANCELLED"
+        run.error = "Cancelled by scenario reset."
+        run.completed_at = utcnow()
+
+    restored_devices = db.session.scalars(
+        select(NetworkDevice).where(
+            or_(
+                NetworkDevice.status.in_(FAILED_COMPONENT_STATES),
+                NetworkDevice.status == "RECOVERING",
+            )
+        )
+    ).all()
+    for device in restored_devices:
+        device.status = "HEALTHY"
+
+    restored_links = db.session.scalars(
+        select(NetworkLink).where(
+            or_(
+                NetworkLink.status.in_(FAILED_COMPONENT_STATES),
+                NetworkLink.administrative_state.in_(("DOWN", "SHUTDOWN")),
+            )
+        )
+    ).all()
+    for link in restored_links:
+        link.status = "HEALTHY"
+        link.administrative_state = "UP"
+
+    active_incidents = db.session.scalars(
+        select(Incident).where(
+            Incident.status.in_((
+                "FAILURE_SUSPECTED",
+                "FAILURE_CONFIRMED",
+                "ALERT_GENERATED",
+                "RECOVERING",
+                "RECOVERY_FAILED",
+                "ADMINISTRATOR_INVESTIGATION",
+            ))
+        )
+    ).all()
+    for incident in active_incidents:
+        incident.status = "INCIDENT_CLOSED"
+        incident.incident_closed_at = utcnow()
+        for alert in db.session.scalars(
+            select(Alert).where(
+                Alert.incident_id == incident.id,
+                Alert.status != "RESOLVED",
+            )
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = utcnow()
+
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="RESET_SIMULATION_SCENARIO",
+            target_type="NETWORK",
+            target_id="SIMULATION",
+            details=f"Restored {len(restored_devices)} devices and {len(restored_links)} links; preserved incident history.",
+        )
+    )
+    db.session.commit()
+    _network_engine().refresh()
+    current_app.extensions["friday_active_route"] = None
+    current_app.extensions["friday_simulation_reset"] = utcnow().isoformat()
+    return jsonify({
+        "reset": True,
+        "cancelled_runs": len(active_runs),
+        "restored_devices": len(restored_devices),
+        "restored_links": len(restored_links),
+        "closed_active_incidents": len(active_incidents),
+    }), 200
 
 
 @api_bp.post("/topology/reset")

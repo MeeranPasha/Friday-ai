@@ -52,7 +52,6 @@ Not implemented:
 - Physical SNMP, NETCONF, RESTCONF, or SSH operations
 - Authorized live packet capture or flow-export integration
 - Full OS protocol-stack fidelity, live interface forwarding, and live packet capture
-- Simulated-flow generation and its integration with the anomaly model
 - Email-based password reset delivery
 - Browser notification permission integration
 - A production reverse-proxy deployment configuration
@@ -191,7 +190,10 @@ live event worker and playback controls are in-memory per application process;
 events and packet/run states are persisted. Unfinished runs are marked failed
 after a server restart and are not resumed. Automatic event retention is not
 configured. Protocol workflows are simplified educational simulations, not
-complete OS protocol stacks. Simulated-flow ML predictions are not yet implemented.
+complete OS protocol stacks. Completed packet flows can be converted into a
+persisted `SIMULATED_FLOW` observation and sent through the existing
+Isolation Forest pipeline via
+`POST /api/simulation/packets/<packet_id>/flow/predict`.
 
 An administrator can train an Isolation Forest model from at least 20 persisted
 traffic observations:
@@ -266,6 +268,10 @@ npm audit
 - `POST /api/topology/import`
 - `POST /api/simulation/protocol`
 - `POST /api/simulation/packets`
+- `POST /api/simulation/reset`
+- `POST /api/simulation/packets/<packet_id>/flow/predict`
+- `GET /api/analytics/trends`
+- `GET /api/analytics/metrics`
 - `GET /api/ml/datasets/cic-ids2017`
 - `POST /api/ml/train/cic-ids2017`
 

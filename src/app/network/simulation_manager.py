@@ -155,11 +155,18 @@ class PacketSimulationManager:
             return True
         return False
 
-    def shutdown(self):
+    def shutdown(self, wait=True, timeout_seconds=5):
         with self._lock:
             controls = list(self._controls.values())
         for control in controls:
             control.stop()
+        if wait:
+            deadline = time.monotonic() + timeout_seconds
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if not self._controls:
+                        return
+                time.sleep(0.01)
 
     def _emit_persisted_event(self, simulation_id, packet_id, event):
         run = db.session.get(PacketSimulationRun, simulation_id)

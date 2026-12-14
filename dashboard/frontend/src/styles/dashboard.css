@@ -709,6 +709,48 @@
   min-height: 36px;
 }
 
+.settings-toggle button:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.settings-toggle button[aria-pressed="true"] {
+  background: #16a34a;
+  color: #ffffff;
+  border-color: #22c55e;
+}
+
+.settings-toggle button[aria-pressed="false"] {
+  background: #334155;
+  color: #f8fafc;
+  border-color: #64748b;
+}
+
+.analytics-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px;
+}
+
+.analytics-metrics div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(85, 217, 255, 0.12);
+  border-radius: 8px;
+}
+
+.analytics-metrics dt {
+  color: var(--color-text-muted);
+}
+
+.analytics-metrics dd {
+  margin: 0;
+  font-weight: 700;
+}
+
 @media (max-width: 480px) {
   .settings-toggle {
     align-items: flex-start;

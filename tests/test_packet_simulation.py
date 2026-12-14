@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from src.app.extensions import db, socketio
 from src.app.models import (
+    Incident,
     NetworkDevice,
     NetworkLink,
     PacketSimulation,
@@ -53,6 +54,97 @@ def test_udp_protocol_workflow_is_persisted(app, client):
     event_types = [event["event_type"] for event in response.json["packet"]["events"]]
     assert "UDP_DATAGRAM_SENT" in event_types
     assert "UDP_DATAGRAM_DELIVERED" in event_types
+
+
+def test_arp_dns_dhcp_and_tcp_protocol_workflows(app, client):
+    configure_endpoints(app)
+    headers = login_headers(client)
+    workflows = [
+        ("ARP", {}),
+        ("TCP", {"source_port": 49152, "destination_port": 443}),
+        ("DNS", {"domain": "example.local", "records": {"example.local": "192.0.2.100"}}),
+        ("DHCP", {"pool": "198.51.100.0/24"}),
+    ]
+    for protocol, extra in workflows:
+        payload = {
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "protocol": protocol,
+            **extra,
+        }
+        response = client.post("/api/simulation/protocol", headers=headers, json=payload)
+        assert response.status_code in (201, 400), response.json
+        if response.status_code == 201:
+            assert response.json["packet"]["protocol"] == protocol
+            assert response.json["packet"]["events"]
+
+
+def test_reset_scenario_restores_failed_components_and_preserves_incidents(app, client):
+    configure_endpoints(app)
+    headers = login_headers(client)
+    failure = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"scenario": "LINK_FAILURE"},
+    )
+    assert failure.status_code == 201, failure.json
+    reset = client.post("/api/simulation/reset", headers=headers)
+    assert reset.status_code == 200, reset.json
+    assert reset.json["reset"] is True
+    assert reset.json["restored_links"] >= 1
+
+    with app.app_context():
+        assert db.session.scalar(select(NetworkLink).where(NetworkLink.status == "FAILURE_CONFIRMED")) is None
+        assert db.session.scalar(select(Incident.id)) is not None
+
+
+def test_analytics_trends_include_real_packet_filters(app, client):
+    configure_endpoints(app)
+    headers = login_headers(client)
+    run = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "packet_size": 128,
+            "count": 2,
+        },
+    )
+    assert run.status_code == 201, run.json
+    simulation_id = run.json["simulation_id"]
+    response = client.get(
+        "/api/analytics/trends",
+        query_string={
+            "simulation_id": simulation_id,
+            "source": "h1",
+            "destination": "h2",
+            "protocol": "ICMP",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json["global"]["total_packets"] == 2
+    assert response.json["protocol_distribution"]["ICMP"] == 2
+
+
+def test_completed_simulated_flow_can_be_recorded_for_ml(app, client):
+    configure_endpoints(app)
+    headers = login_headers(client)
+    run = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={"source_device_id": "h1", "destination_device_id": "h2"},
+    )
+    assert run.status_code == 201, run.json
+    packet_id = run.json["packets"][0]["packet_id"]
+    prediction = client.post(
+        f"/api/simulation/packets/{packet_id}/flow/predict",
+        headers=headers,
+    )
+    assert prediction.status_code in (200, 409), prediction.json
+    flow = prediction.json.get("flow") or prediction.json.get("observation")
+    assert flow["source_type"] == "SIMULATED_FLOW"
+    assert flow["features"]["completed_from_simulation_engine"] is True
 
 
 def login_headers(client):

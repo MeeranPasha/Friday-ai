@@ -68,6 +68,7 @@ export default function PacketSimulationView({
   const [packetAnimations, setPacketAnimations] = useState({});
   const [activeDevicesByPacket, setActiveDevicesByPacket] = useState({});
   const [lastRequest, setLastRequest] = useState(null);
+  const [flowPrediction, setFlowPrediction] = useState(null);
   const sequenceRef = useRef(0);
   const pendingEventsRef = useRef(new Map());
   const activeSimulationIdRef = useRef(null);
@@ -544,6 +545,52 @@ export default function PacketSimulationView({
     }
   }
 
+  async function resetScenario() {
+    setRunning(true);
+    onError("");
+    try {
+      const data = await requestJson("/api/simulation/reset", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      activeSimulationIdRef.current = null;
+      setRun(null);
+      setSimulationEvents([]);
+      setPacketPositions({});
+      setPacketAnimations({});
+      setActiveDevicesByPacket({});
+      setFlowPrediction(null);
+      onNotice(`Scenario reset: ${data.restored_devices} devices and ${data.restored_links} links restored.`);
+      onRefresh();
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function predictSelectedFlow() {
+    if (!selectedPacket?.packet_id) return;
+    onError("");
+    setFlowPrediction(null);
+    try {
+      const data = await requestJson(
+        `/api/simulation/packets/${selectedPacket.packet_id}/flow/predict`,
+        {
+          method: "POST",
+          headers: { "X-CSRF-Token": csrfToken },
+        },
+      );
+      setFlowPrediction(data);
+      onNotice(data.supported
+        ? `Flow prediction: ${data.prediction.classification}`
+        : "The completed flow was recorded but the model does not support it.");
+      onRefresh();
+    } catch (error) {
+      onError(error.message);
+    }
+  }
+
   async function reloadHistory() {
     onError("");
     try {
@@ -696,6 +743,12 @@ export default function PacketSimulationView({
         <span>{run ? `${run.event_sequence} ordered events` : "No active run"}</span>
         <button type="button" onClick={reloadHistory} disabled={running || activeRun}>Reload history</button>
         <button type="button" onClick={clearCurrentView} disabled={running || activeRun}>Clear current view</button>
+        <button type="button" className="danger" onClick={resetScenario} disabled={running || busy}>Reset scenario</button>
+        {selectedPacket && (
+          <button type="button" onClick={predictSelectedFlow} disabled={running || activeRun}>
+            Predict selected flow
+          </button>
+        )}
       </div>
 
       {devices.length < 2 && (
@@ -710,6 +763,13 @@ export default function PacketSimulationView({
         Implemented lifecycle: created, queued, in progress, hop arrival, processing, forwarding, delivery, failure, drop and cancellation. The backend persists ordered events; reconnect replays gaps. Route visualization and playback controls use those events.
         Educational protocol workflows support ARP, UDP, TCP, DNS and DHCP. Bandwidth, queue, and congestion modelling are integrated in the packet engine.
       </p>
+      {flowPrediction && (
+        <div className="packet-empty-state">
+          {flowPrediction.supported
+            ? `ML prediction: ${flowPrediction.prediction.classification} · score ${flowPrediction.prediction.anomaly_score}`
+            : `Flow recorded for model analysis; unsupported: ${flowPrediction.error}`}
+        </div>
+      )}
 
       <div className="packet-simulation-layout">
         <article className="command-panel packet-flow-panel">

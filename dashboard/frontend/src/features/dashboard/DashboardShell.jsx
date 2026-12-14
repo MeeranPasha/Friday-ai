@@ -42,6 +42,15 @@ export default function DashboardShell({ role }) {
   const [mlPredictions, setMlPredictions] = useState([]);
   const [networkMetrics, setNetworkMetrics] = useState(null);
   const [analyticsDays, setAnalyticsDays] = useState("30");
+  const [analyticsFilters, setAnalyticsFilters] = useState({
+    simulation_id: "",
+    source: "",
+    destination: "",
+    protocol: "",
+    device: "",
+    link: "",
+    event_type: "",
+  });
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
@@ -115,7 +124,11 @@ export default function DashboardShell({ role }) {
   useEffect(() => {
     if (activeSection !== "analytics") return undefined;
     let active = true;
-    requestJson(`/api/analytics/trends?days=${analyticsDays}`)
+    const params = new URLSearchParams({ days: analyticsDays });
+    Object.entries(analyticsFilters).forEach(([key, value]) => {
+      if (value) params.set(key, value);
+    });
+    requestJson(`/api/analytics/trends?${params.toString()}`)
       .then((data) => {
         if (active) setAnalytics(data);
       })
@@ -125,7 +138,7 @@ export default function DashboardShell({ role }) {
     return () => {
       active = false;
     };
-  }, [activeSection, analyticsDays]);
+  }, [activeSection, analyticsDays, analyticsFilters]);
 
   useEffect(() => {
     if (activeSection !== "recovery") return undefined;
@@ -310,7 +323,13 @@ export default function DashboardShell({ role }) {
       onNotice={setNotice}
     />
   ) : activeSection === "analytics" ? (
-    <AnalyticsView analytics={analytics} days={analyticsDays} onDaysChange={setAnalyticsDays} />
+    <AnalyticsView
+      analytics={analytics}
+      days={analyticsDays}
+      onDaysChange={setAnalyticsDays}
+      filters={analyticsFilters}
+      onFiltersChange={setAnalyticsFilters}
+    />
   ) : activeSection === "ml" ? (
     <MLAnalyticsView
       mlStatus={mlStatus}
@@ -617,7 +636,7 @@ function RecoveryView({ incidents, metrics, dataLoaded, dataUnavailable }) {
   );
 }
 
-function AnalyticsView({ analytics, days, onDaysChange }) {
+function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange }) {
   const severity = Object.entries(analytics?.severity_distribution || {});
   const trends = Object.entries(analytics?.recovery_trends || {});
   return (
@@ -632,10 +651,51 @@ function AnalyticsView({ analytics, days, onDaysChange }) {
             <option value="90">Last 90 days</option>
             <option value="365">Last year</option>
           </select>
+          {[
+            ["simulation_id", "Simulation ID"],
+            ["source", "Source device"],
+            ["destination", "Destination device"],
+            ["protocol", "Protocol"],
+            ["device", "Device"],
+            ["link", "Link ID"],
+            ["event_type", "Event type"],
+          ].map(([key, label]) => (
+            <input
+              key={key}
+              aria-label={label}
+              placeholder={label}
+              value={filters[key]}
+              onChange={(event) => onFiltersChange((current) => ({
+                ...current,
+                [key]: event.target.value,
+              }))}
+            />
+          ))}
           <a href="/api/reports/incidents.csv" download>Export CSV</a>
         </div>
       </header>
       <div className="analytics-grid">
+        <article className="command-panel">
+          <header><div><p>Persisted packet performance</p><h2>Global metrics</h2></div></header>
+          <dl className="analytics-metrics">
+            <div><dt>Total packets</dt><dd>{analytics?.global?.total_packets ?? "—"}</dd></div>
+            <div><dt>Delivered</dt><dd>{analytics?.global?.delivered_packets ?? "—"}</dd></div>
+            <div><dt>Dropped</dt><dd>{analytics?.global?.dropped_packets ?? "—"}</dd></div>
+            <div><dt>Delivery ratio</dt><dd>{analytics?.global?.packet_delivery_ratio_pct ?? "—"}%</dd></div>
+            <div><dt>Packet loss</dt><dd>{analytics?.global?.packet_loss_pct ?? "—"}%</dd></div>
+            <div><dt>Throughput</dt><dd>{analytics?.global?.throughput_bps ?? "—"} bps</dd></div>
+            <div><dt>Average latency</dt><dd>{analytics?.global?.average_latency_ms ?? "—"} ms</dd></div>
+            <div><dt>Congestion events</dt><dd>{analytics?.global?.congestion_events ?? "—"}</dd></div>
+          </dl>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Persisted packet events</p><h2>Protocol Distribution</h2></div></header>
+          <AnalyticsBars
+            entries={Object.entries(analytics?.protocol_distribution || {})}
+            value={(count) => count}
+            empty="No protocol records."
+          />
+        </article>
         <article className="command-panel">
           <header><div><p>Incident severity</p><h2>Distribution</h2></div></header>
           <AnalyticsBars entries={severity} value={(count) => count} empty="No severity records." />
