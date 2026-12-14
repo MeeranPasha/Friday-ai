@@ -53,6 +53,12 @@ export default function PacketSimulationView({
   const [packetSize, setPacketSize] = useState("64");
   const [ttl, setTtl] = useState("64");
   const [speed, setSpeed] = useState(1);
+  const [protocol, setProtocol] = useState("ICMP");
+  const [sourcePort, setSourcePort] = useState("49152");
+  const [destinationPort, setDestinationPort] = useState("53");
+  const [domain, setDomain] = useState("example.local");
+  const [dnsRecords, setDnsRecords] = useState("example.local=192.0.2.100");
+  const [dhcpPool, setDhcpPool] = useState("192.0.2.0/24");
   const [running, setRunning] = useState(false);
   const [packets, setPackets] = useState([]);
   const [selectedPacketId, setSelectedPacketId] = useState("");
@@ -462,6 +468,48 @@ export default function PacketSimulationView({
 
   async function runSimulation(event) {
     event.preventDefault();
+    if (protocol !== "ICMP") {
+      setRunning(true);
+      onError("");
+      const records = Object.fromEntries(
+        dnsRecords.split(/\n|,/).map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+          const [name, address] = entry.split("=").map((value) => value?.trim());
+          return [name?.toLowerCase(), address];
+        }).filter(([name, address]) => name && address),
+      );
+      try {
+        const data = await requestJson("/api/simulation/protocol", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify({
+            source_device_id: sourceId,
+            destination_device_id: destinationId,
+            protocol,
+            packet_size: Number(packetSize),
+            ttl: Number(ttl),
+            source_port: Number(sourcePort),
+            destination_port: Number(destinationPort),
+            domain,
+            records,
+            pool: dhcpPool,
+          }),
+        });
+        setRun(data.run);
+        setPackets((current) => [data.packet, ...current].slice(0, 100));
+        setSelectedPacketId(data.packet.packet_id);
+        setSimulationEvents(data.packet.events || []);
+        onNotice(`${protocol} protocol workflow completed.`);
+        onRefresh();
+      } catch (error) {
+        onError(error.message);
+      } finally {
+        setRunning(false);
+      }
+      return;
+    }
     await startSimulation({
       source_device_id: sourceId,
       destination_device_id: destinationId,
@@ -538,12 +586,38 @@ export default function PacketSimulationView({
         <div>
           <p className="dashboard-kicker">CUSTOM NETWORK ENGINE</p>
           <h2>Packet Simulation &amp; Traffic Analysis</h2>
-          <p>Run an event-driven ICMP simulation through the persisted network graph.</p>
+          <p>Run event-driven protocol workflows through the persisted network graph.</p>
         </div>
-        <span className="packet-protocol-badge">ICMP · BASIC FORWARDING</span>
+        <span className="packet-protocol-badge">{protocol} · EDUCATIONAL SIMULATION</span>
       </header>
 
       <form className="packet-simulation-form" onSubmit={runSimulation}>
+        <label>
+          Protocol
+          <select value={protocol} onChange={(event) => setProtocol(event.target.value)}>
+            <option value="ICMP">ICMP</option>
+            <option value="ARP">ARP</option>
+            <option value="UDP">UDP</option>
+            <option value="TCP">TCP</option>
+            <option value="DNS">DNS</option>
+            <option value="DHCP">DHCP</option>
+          </select>
+        </label>
+        {(protocol === "UDP" || protocol === "TCP") && (
+          <>
+            <label>Source port<input type="number" min="1" max="65535" value={sourcePort} onChange={(event) => setSourcePort(event.target.value)} /></label>
+            <label>Destination port<input type="number" min="1" max="65535" value={destinationPort} onChange={(event) => setDestinationPort(event.target.value)} /></label>
+          </>
+        )}
+        {protocol === "DNS" && (
+          <>
+            <label>Domain<input value={domain} onChange={(event) => setDomain(event.target.value)} /></label>
+            <label>DNS records (name=IP)<input value={dnsRecords} onChange={(event) => setDnsRecords(event.target.value)} /></label>
+          </>
+        )}
+        {protocol === "DHCP" && (
+          <label>DHCP pool (CIDR)<input value={dhcpPool} onChange={(event) => setDhcpPool(event.target.value)} /></label>
+        )}
         <label>
           Source device
           <select value={sourceId} onChange={(event) => setSourceId(event.target.value)} required>
@@ -634,7 +708,7 @@ export default function PacketSimulationView({
       )}
       <p className="packet-simulation-boundary">
         Implemented lifecycle: created, queued, in progress, hop arrival, processing, forwarding, delivery, failure, drop and cancellation. The backend persists ordered events; reconnect replays gaps. Route visualization and playback controls use those events.
-        ARP, TCP/UDP, routing tables, queueing and bandwidth simulation remain unsupported.
+        Educational protocol workflows support ARP, UDP, TCP, DNS and DHCP. Bandwidth, queue, and congestion modelling are integrated in the packet engine.
       </p>
 
       <div className="packet-simulation-layout">

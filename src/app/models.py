@@ -142,6 +142,7 @@ class NetworkLink(db.Model):
     source_interface: Mapped[str | None] = mapped_column(String(80), nullable=True)
     target_interface: Mapped[str | None] = mapped_column(String(80), nullable=True)
     bandwidth: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    queue_capacity: Mapped[int] = mapped_column(default=50, nullable=False)
     latency_ms: Mapped[float | None] = mapped_column(nullable=True)
     packet_loss: Mapped[float | None] = mapped_column(nullable=True)
     administrative_state: Mapped[str] = mapped_column(String(32), default="UP", nullable=False)
@@ -158,6 +159,7 @@ class NetworkLink(db.Model):
             "source_interface": self.source_interface,
             "target_interface": self.target_interface,
             "bandwidth": self.bandwidth,
+            "queue_capacity": self.queue_capacity,
             "latency_ms": self.latency_ms,
             "packet_loss": self.packet_loss,
             "administrative_state": self.administrative_state,

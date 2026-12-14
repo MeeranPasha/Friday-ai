@@ -75,6 +75,40 @@ function formatMetric(value) {
   return value === null || value === undefined ? "—" : `${Math.round(value)} ms`;
 }
 
+function Panel({ id, className = "", title, tag, delay = 0, right, children }) {
+  return (
+    <section
+      id={id}
+      className={`panel ${className}`.trim()}
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      <header className="pt">
+        <h2>{title}</h2>
+        {(tag || right) && (
+          <div className="pt-r">
+            {right}
+            {tag && <span className="sim-tag">{tag}</span>}
+          </div>
+        )}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <time className="sim-tag" dateTime={now.toISOString()}>
+      {now.toLocaleTimeString()}
+    </time>
+  );
+}
+
 const SIDE_ITEMS = [
   { k: "command", label: "Command Centre", icon: "command", section: "overview" },
   { k: "topology", label: "Network Topology", icon: "topology", section: "topology" },

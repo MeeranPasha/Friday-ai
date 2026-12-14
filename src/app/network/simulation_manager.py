@@ -11,7 +11,7 @@ from ..models import (
     PacketSimulationRun,
     utcnow,
 )
-from .packet_simulation import iter_packet_events
+from .packet_simulation import iter_packet_events, LinkScheduler
 
 
 TERMINAL_PACKET_STATES = {"DELIVERED", "FAILED", "DROPPED", "CANCELLED"}
@@ -266,6 +266,7 @@ class PacketSimulationManager:
                     .order_by(PacketSimulation.id)
                 ).all()
                 engine = app.extensions["friday_network_engine"]
+                scheduler = LinkScheduler()
                 generators = [
                     (
                         packet,
@@ -278,6 +279,7 @@ class PacketSimulationManager:
                             packet_size=packet.packet_size,
                             ttl=packet.initial_ttl,
                             random_seed=packet.random_seed,
+                            scheduler=scheduler,
                         ),
                     )
                     for packet in packet_records

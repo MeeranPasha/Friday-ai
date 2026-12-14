@@ -381,6 +381,7 @@ def _replace_topology_configuration(configuration, saved_statuses):
             source_interface=item["source_interface"],
             target_interface=item["target_interface"],
             bandwidth=item["bandwidth"],
+            queue_capacity=item["queue_capacity"],
             latency_ms=item["latency_ms"],
             packet_loss=item["packet_loss"],
             administrative_state=item["administrative_state"],
@@ -1166,6 +1167,7 @@ def import_topology():
             source_interface=item["source_interface"],
             target_interface=item["target_interface"],
             bandwidth=item["bandwidth"],
+            queue_capacity=item["queue_capacity"],
             latency_ms=item["latency_ms"],
             packet_loss=item["packet_loss"],
             administrative_state=item["administrative_state"],
@@ -1326,6 +1328,73 @@ def control_packet_simulation(simulation_id, action):
     return jsonify({"run": run.to_dict()})
 
 
+@api_bp.post("/simulation/protocol")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def run_protocol_simulation():
+    from .network.protocol_simulation import run_protocol
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    try:
+        result = run_protocol(_network_engine(), payload)
+    except LookupError as error:
+        return jsonify({"error": str(error)}), 404
+    except (ValueError, TypeError) as error:
+        return jsonify({"error": str(error)}), 400
+
+    simulation_id = secrets.token_hex(18)
+    packet_id = secrets.token_hex(18)
+    run = PacketSimulationRun(
+        simulation_id=simulation_id,
+        owner_id=current_user.id,
+        status="COMPLETED",
+        request_data={"mode": "protocol", **payload},
+        started_at=utcnow(),
+        completed_at=utcnow(),
+        event_sequence=len(result["events"]),
+    )
+    packet = PacketSimulation(
+        simulation_id=simulation_id,
+        packet_id=packet_id,
+        source_device_id=str(payload["source_device_id"]).strip(),
+        destination_device_id=str(payload["destination_device_id"]).strip(),
+        source_ip=result["source_ip"],
+        destination_ip=result["destination_ip"],
+        protocol=result["protocol"],
+        packet_size=int(payload.get("packet_size", 64)),
+        initial_ttl=int(payload.get("ttl", 64)),
+        remaining_ttl=int(payload.get("ttl", 64)),
+        random_seed=int(payload.get("random_seed", 0)),
+        status=result["status"],
+        forwarding_path=result["forwarding_path"],
+        latency_ms=0,
+        drop_reason=result.get("drop_reason"),
+        started_at=utcnow(),
+        completed_at=utcnow(),
+    )
+    db.session.add(run)
+    db.session.add(packet)
+    db.session.flush()
+    db.session.add_all([
+        PacketSimulationEvent(
+            packet_id=packet.id,
+            sequence=index,
+            event_type=event["event_type"],
+            device_id=event["device_id"],
+            link_id=event["link_id"],
+            status=event["status"],
+            message=event["message"],
+            details=event["details"],
+            occurred_at=datetime.fromisoformat(event["occurred_at"]),
+        )
+        for index, event in enumerate(result["events"], start=1)
+    ])
+    db.session.commit()
+    db.session.refresh(packet)
+    return jsonify({"run": run.to_dict(), "packet": packet.to_dict()}), 201
+
+
 @api_bp.post("/simulation/packets")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def create_packet_simulation():
@@ -1447,6 +1516,8 @@ def create_packet_simulation():
 
     engine = _network_engine()
     results = []
+    from .network.packet_simulation import LinkScheduler
+    scheduler = LinkScheduler()
     try:
         for index in range(count):
             result = simulate_packet(
@@ -1458,6 +1529,7 @@ def create_packet_simulation():
                 packet_size=packet_size,
                 ttl=ttl,
                 random_seed=(base_seed + index) % 4294967296,
+                scheduler=scheduler,
             )
             run = db.session.get(PacketSimulationRun, simulation_id)
             if run is None:
@@ -2466,6 +2538,7 @@ def create_topology_link():
     source_interface = payload.get("source_interface")
     target_interface = payload.get("target_interface")
     bandwidth = payload.get("bandwidth")
+    queue_capacity = payload.get("queue_capacity", 50)
     latency_ms = payload.get("latency_ms")
     packet_loss = payload.get("packet_loss")
     administrative_state = str(payload.get("administrative_state", "UP")).strip().upper()
@@ -2499,6 +2572,12 @@ def create_topology_link():
         return jsonify({"error": "Latency must be a non-negative number"}), 400
     if packet_loss is not None and (not isinstance(packet_loss, (int, float)) or not 0 <= packet_loss <= 100):
         return jsonify({"error": "Packet loss must be from 0 to 100"}), 400
+    if (
+        isinstance(queue_capacity, bool)
+        or not isinstance(queue_capacity, int)
+        or not 1 <= queue_capacity <= 10000
+    ):
+        return jsonify({"error": "Queue capacity must be an integer from 1 to 10000"}), 400
 
     link = NetworkLink(
         source_id=source,
@@ -2509,6 +2588,7 @@ def create_topology_link():
         source_interface=str(source_interface).strip() if source_interface else None,
         target_interface=str(target_interface).strip() if target_interface else None,
         bandwidth=str(bandwidth).strip() if bandwidth else None,
+        queue_capacity=queue_capacity,
         latency_ms=float(latency_ms) if latency_ms is not None else None,
         packet_loss=float(packet_loss) if packet_loss is not None else None,
         administrative_state=administrative_state,
@@ -2569,6 +2649,15 @@ def update_topology_link(link_id):
         if loss is not None and (not isinstance(loss, (int, float)) or not 0 <= loss <= 100):
             return jsonify({"error": "Packet loss must be from 0 to 100"}), 400
         link.packet_loss = float(loss) if loss is not None else None
+    if "queue_capacity" in payload:
+        queue_capacity = payload["queue_capacity"]
+        if (
+            isinstance(queue_capacity, bool)
+            or not isinstance(queue_capacity, int)
+            or not 1 <= queue_capacity <= 10000
+        ):
+            return jsonify({"error": "Queue capacity must be an integer from 1 to 10000"}), 400
+        link.queue_capacity = queue_capacity
     if "administrative_state" in payload:
         state = str(payload["administrative_state"]).strip().upper()
         if state not in ("UP", "DOWN", "SHUTDOWN"):
@@ -2965,6 +3054,7 @@ def load_topology_snapshot(snapshot_id):
                 source_interface=item.get("source_interface"),
                 target_interface=item.get("target_interface"),
                 bandwidth=item.get("bandwidth"),
+                queue_capacity=item.get("queue_capacity", 50),
                 latency_ms=item.get("latency_ms"),
                 packet_loss=item.get("packet_loss"),
                 administrative_state=item.get("administrative_state", "UP"),

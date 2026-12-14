@@ -92,6 +92,7 @@ def create_app(test_config=None):
                 "source_interface": "ALTER TABLE network_links ADD COLUMN source_interface VARCHAR(80)",
                 "target_interface": "ALTER TABLE network_links ADD COLUMN target_interface VARCHAR(80)",
                 "bandwidth": "ALTER TABLE network_links ADD COLUMN bandwidth VARCHAR(32)",
+                "queue_capacity": "ALTER TABLE network_links ADD COLUMN queue_capacity INTEGER NOT NULL DEFAULT 50",
                 "latency_ms": "ALTER TABLE network_links ADD COLUMN latency_ms FLOAT",
                 "packet_loss": "ALTER TABLE network_links ADD COLUMN packet_loss FLOAT",
                 "administrative_state": "ALTER TABLE network_links ADD COLUMN administrative_state VARCHAR(32) NOT NULL DEFAULT 'UP'",

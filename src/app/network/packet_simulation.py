@@ -1,5 +1,6 @@
 import ipaddress
 import random
+import re
 
 from sqlalchemy import select
 
@@ -28,6 +29,73 @@ ROUTER_TYPES = {
 
 class PacketConfigurationError(ValueError):
     pass
+
+
+def parse_bandwidth_bps(value):
+    if value is None:
+        return 10_000_000
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(K|M|G)?(?:bps)?\s*$", str(value), re.IGNORECASE)
+    if not match:
+        return 10_000_000
+    amount = float(match.group(1))
+    unit = (match.group(2) or "").upper()
+    multipliers = {"": 1_000_000, "K": 1_000, "M": 1_000_000, "G": 1_000_000_000}
+    return max(1_000, amount * multipliers[unit])
+
+
+class LinkScheduler:
+    def __init__(self, default_queue_capacity=50):
+        self.default_queue_capacity = default_queue_capacity
+        self.links = {}
+        self.packet_metrics = {}
+
+    def schedule(self, link, packet_id, packet_size):
+        state = self.links.setdefault(link.id, {
+            "busy_until_ms": 0.0,
+            "queue_capacity": max(1, getattr(link, "queue_capacity", None) or self.default_queue_capacity),
+            "queued_packets": 0,
+            "bytes_transmitted": 0,
+            "packets_transmitted": 0,
+            "packets_dropped": 0,
+            "transmission_ms": 0.0,
+        })
+        wait_ms = max(0.0, state["busy_until_ms"])
+        if state["queued_packets"] >= state["queue_capacity"] and wait_ms > 0:
+            state["packets_dropped"] += 1
+            self.packet_metrics[packet_id] = {
+                "queue_wait_ms": 0.0,
+                "queue_overflow": True,
+                "transmission_ms": 0.0,
+            }
+            return {"dropped": True, "queue_wait_ms": 0.0,
+                    "queue_occupancy": state["queued_packets"],
+                    "queue_capacity": state["queue_capacity"], "transmission_ms": 0.0,
+                    "bandwidth_bps": parse_bandwidth_bps(link.bandwidth)}
+        if wait_ms > 0:
+            state["queued_packets"] = min(
+                state["queue_capacity"],
+                state["queued_packets"] + 1,
+            )
+        bandwidth_bps = parse_bandwidth_bps(link.bandwidth)
+        transmission_ms = packet_size * 8 * 1000 / bandwidth_bps
+        state["busy_until_ms"] = max(wait_ms, state["busy_until_ms"]) + transmission_ms
+        state["bytes_transmitted"] += packet_size
+        state["packets_transmitted"] += 1
+        state["transmission_ms"] += transmission_ms
+        metrics = {
+            "queue_wait_ms": round(wait_ms, 3),
+            "queue_overflow": False,
+            "transmission_ms": round(transmission_ms, 3),
+        }
+        self.packet_metrics[packet_id] = metrics
+        return {
+            "dropped": False,
+            "queue_wait_ms": round(wait_ms, 3),
+            "queue_occupancy": state["queued_packets"],
+            "queue_capacity": state["queue_capacity"],
+            "transmission_ms": round(transmission_ms, 3),
+            "bandwidth_bps": bandwidth_bps,
+        }
 
 
 def _device_ip(device):
@@ -81,6 +149,7 @@ def iter_packet_events(
     packet_size,
     ttl,
     random_seed,
+    scheduler=None,
 ):
     source, destination, source_ip, destination_ip = validate_packet_endpoints(
         source_device_id,
@@ -95,6 +164,7 @@ def iter_packet_events(
     engine.refresh()
     graph = engine.graph()
     random_generator = random.Random(random_seed)
+    scheduler = scheduler or LinkScheduler()
 
     def make_event(event_type, status, message, device_id=None, link_id=None, details=None):
         return {
@@ -398,7 +468,57 @@ def iter_packet_events(
                 "remaining_ttl": remaining_ttl,
             },
         )
-        delay_ms = max(100, min(2000, round(link.latency_ms or 0)))
+        link_schedule = scheduler.schedule(link, packet_id, packet_size)
+        if link_schedule["dropped"]:
+            drop_reason = "QUEUE_OVERFLOW"
+            yield make_event(
+                "PACKET_DROPPED",
+                "DROPPED",
+                f"Packet queue overflowed on connection {device_id} to {next_hop}.",
+                device_id=device_id,
+                link_id=link.id,
+                details={
+                    "drop_reason": drop_reason,
+                    "queue_occupancy": link_schedule["queue_occupancy"],
+                    "queue_capacity": link_schedule["queue_capacity"],
+                    "bandwidth_bps": link_schedule["bandwidth_bps"],
+                },
+            )
+            return outcome("DROPPED", selected_route)
+
+        queue_wait_ms = link_schedule["queue_wait_ms"]
+        if queue_wait_ms > 0:
+            yield make_event(
+                "PACKET_QUEUED",
+                "IN_PROGRESS",
+                f"Packet shared bandwidth and waited {queue_wait_ms:.3f} ms on the link.",
+                device_id=device_id,
+                link_id=link.id,
+                details={
+                    "queue_wait_ms": queue_wait_ms,
+                    "queue_occupancy": link_schedule["queue_occupancy"],
+                    "queue_capacity": link_schedule["queue_capacity"],
+                    "bandwidth_bps": link_schedule["bandwidth_bps"],
+                },
+            )
+        occupancy_ratio = link_schedule["queue_occupancy"] / link_schedule["queue_capacity"]
+        if occupancy_ratio >= 0.8 or queue_wait_ms > 0:
+            yield make_event(
+                "CONGESTION_DETECTED",
+                "IN_PROGRESS",
+                f"Congestion detected on connection {device_id} to {next_hop}.",
+                device_id=device_id,
+                link_id=link.id,
+                details={
+                    "queue_wait_ms": queue_wait_ms,
+                    "queue_occupancy": link_schedule["queue_occupancy"],
+                    "queue_capacity": link_schedule["queue_capacity"],
+                    "utilization": round(min(1.0, occupancy_ratio), 3),
+                },
+            )
+
+        transmission_ms = link_schedule["transmission_ms"]
+        delay_ms = max(100, min(2000, round((link.latency_ms or 0) + transmission_ms)))
         yield make_event(
             "LINK_TRANSMISSION_STARTED",
             "IN_PROGRESS",
@@ -411,6 +531,9 @@ def iter_packet_events(
                 "to_device_id": next_hop,
                 "interface_id": interface_id,
                 "configured_latency_ms": link.latency_ms or 0,
+                "bandwidth_bps": link_schedule["bandwidth_bps"],
+                "transmission_ms": transmission_ms,
+                "queue_wait_ms": queue_wait_ms,
                 "playback_delay_ms": delay_ms,
             },
         )
@@ -466,6 +589,7 @@ def simulate_packet(
     packet_size,
     ttl,
     random_seed,
+    scheduler=None,
 ):
     events = []
     generator = iter_packet_events(
@@ -477,6 +601,7 @@ def simulate_packet(
         packet_size,
         ttl,
         random_seed,
+        scheduler=scheduler,
     )
     while True:
         try:

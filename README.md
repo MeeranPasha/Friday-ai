@@ -42,7 +42,8 @@ Implemented:
 - ML and network-performance dashboard sections
 - Native React Flow topology editor with device/link configuration and JSON import
 - FRIDAY-owned NetworkX topology and failure simulation
-- Bounded ICMP reachability simulation with persisted packet results and event timelines
+- Bounded packet reachability simulation with bandwidth, link queues, congestion events, and persisted timelines
+- Educational ARP, UDP, TCP, DNS, and DHCP workflows backed by real topology routes and persisted results
 - Recovery verification using delivered simulated ICMP packets
 - Professional light-theme login and command-centre interface
 
@@ -50,7 +51,7 @@ Not implemented:
 
 - Physical SNMP, NETCONF, RESTCONF, or SSH operations
 - Authorized live packet capture or flow-export integration
-- ARP, TCP/UDP, interface forwarding, queueing, bandwidth constraints, and full protocol-stack simulation
+- Full OS protocol-stack fidelity, live interface forwarding, and live packet capture
 - Simulated-flow generation and its integration with the anomaly model
 - Email-based password reset delivery
 - Browser notification permission integration
@@ -189,8 +190,8 @@ packets only over the backend-selected route. The
 live event worker and playback controls are in-memory per application process;
 events and packet/run states are persisted. Unfinished runs are marked failed
 after a server restart and are not resumed. Automatic event retention is not
-configured. ARP, TCP/UDP, interface forwarding, queueing, bandwidth sharing,
-and simulated-flow ML predictions are not implemented.
+configured. Protocol workflows are simplified educational simulations, not
+complete OS protocol stacks. Simulated-flow ML predictions are not yet implemented.
 
 An administrator can train an Isolation Forest model from at least 20 persisted
 traffic observations:
@@ -263,6 +264,8 @@ npm audit
 - `GET/POST /api/monitoring/status|start|stop|check`
 - `GET /api/monitoring/observations`
 - `POST /api/topology/import`
+- `POST /api/simulation/protocol`
+- `POST /api/simulation/packets`
 - `GET /api/ml/datasets/cic-ids2017`
 - `POST /api/ml/train/cic-ids2017`
 

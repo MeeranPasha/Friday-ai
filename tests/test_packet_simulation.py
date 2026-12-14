@@ -11,6 +11,48 @@ from src.app.models import (
     PacketSimulationRun,
     User,
 )
+from src.app.network.packet_simulation import LinkScheduler, parse_bandwidth_bps
+
+
+def test_link_scheduler_uses_bandwidth_and_queue_capacity():
+    class Link:
+        id = 7
+        bandwidth = "1Mbps"
+        queue_capacity = 1
+
+    link = Link()
+    scheduler = LinkScheduler()
+
+    first = scheduler.schedule(link, "packet-1", 1000)
+    second = scheduler.schedule(link, "packet-2", 1000)
+    third = scheduler.schedule(link, "packet-3", 1000)
+
+    assert parse_bandwidth_bps("1Mbps") == 1_000_000
+    assert first["dropped"] is False
+    assert second["dropped"] is False
+    assert second["queue_wait_ms"] > 0
+    assert third["dropped"] is True
+
+
+def test_udp_protocol_workflow_is_persisted(app, client):
+    configure_endpoints(app)
+    response = client.post(
+        "/api/simulation/protocol",
+        headers=login_headers(client),
+        json={
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "protocol": "UDP",
+            "source_port": 49152,
+            "destination_port": 53,
+        },
+    )
+    assert response.status_code == 201, response.json
+    assert response.json["packet"]["protocol"] == "UDP"
+    assert response.json["packet"]["status"] == "SUCCESS"
+    event_types = [event["event_type"] for event in response.json["packet"]["events"]]
+    assert "UDP_DATAGRAM_SENT" in event_types
+    assert "UDP_DATAGRAM_DELIVERED" in event_types
 
 
 def login_headers(client):

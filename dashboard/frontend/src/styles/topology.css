@@ -236,14 +236,30 @@
 }
 
 .topology-canvas-panel .react-flow__edge path {
-  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.topology-canvas-panel .react-flow__edge.selected .react-flow__edge-path,
+.topology-canvas-panel .react-flow__edge:focus .react-flow__edge-path {
+  stroke-width: 4;
+}
+
+.topology-canvas-panel .react-flow__edge-text {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.topology-canvas-panel .react-flow__edge-textbg {
+  stroke: #cbd5e1;
+  stroke-width: 0.75;
 }
 
 .topology-canvas-panel .react-flow__handle {
-  width: 8px;
-  height: 8px;
-  border: 1px solid #fff;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
   background: #2563eb;
+  box-shadow: 0 0 0 1px #1d4ed8;
 }
 
 .topology-canvas-panel .react-flow__controls,
@@ -261,6 +277,37 @@
 
 .topology-canvas-panel .react-flow__minimap {
   background: #f8fafc;
+}
+
+.topology-status-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+}
+
+.topology-status-dot {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 3px solid;
+}
+
+.topology-status-healthy {
+  border-color: #1d4ed8;
+}
+
+.topology-status-degraded {
+  border-color: #b45309;
+}
+
+.topology-status-failed {
+  border-color: #dc2626;
+}
+
+.topology-status-unobserved {
+  border-color: #64748b;
+  border-top-style: dashed;
 }
 
 .topology-control-panel {
@@ -438,6 +485,15 @@
   }
 
   .topology-canvas-panel {
+    grid-row: 1;
     height: 480px;
+  }
+
+  .topology-library {
+    grid-row: 2;
+  }
+
+  .topology-control-panel {
+    grid-row: 3;
   }
 }

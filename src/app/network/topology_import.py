@@ -158,6 +158,13 @@ def normalize_topology(payload):
             raise ValueError(f"Unsupported administrative state: {administrative_state}")
         latency = item.get("latency_ms")
         packet_loss = item.get("packet_loss")
+        queue_capacity = item.get("queue_capacity", 50)
+        if (
+            isinstance(queue_capacity, bool)
+            or not isinstance(queue_capacity, int)
+            or not 1 <= queue_capacity <= 10000
+        ):
+            raise ValueError("Link queue_capacity must be an integer from 1 to 10000.")
         if latency is not None and (
             isinstance(latency, bool) or not isinstance(latency, (int, float)) or latency < 0
         ):
@@ -183,6 +190,7 @@ def normalize_topology(payload):
             "source_interface": str(item["source_interface"]).strip() if item.get("source_interface") else None,
             "target_interface": str(item["target_interface"]).strip() if item.get("target_interface") else None,
             "bandwidth": str(item["bandwidth"]).strip() if item.get("bandwidth") else None,
+            "queue_capacity": item.get("queue_capacity", 50),
             "latency_ms": float(latency) if latency is not None else None,
             "packet_loss": float(packet_loss) if packet_loss is not None else None,
             "administrative_state": administrative_state,

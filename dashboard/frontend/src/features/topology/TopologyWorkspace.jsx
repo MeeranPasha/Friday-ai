@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
-  MarkerType,
   MiniMap,
   ReactFlow,
 } from "@xyflow/react";
@@ -83,21 +82,31 @@ function mapNodes(devices) {
 }
 
 function mapEdges(links) {
-  return links.map((link) => ({
-    id: String(link.id),
-    source: link.source,
-    target: link.target,
-    label: link.source_interface && link.target_interface
-      ? `${link.source_interface} — ${link.target_interface}`
-      : link.connection_type,
-    markerEnd: { type: MarkerType.ArrowClosed },
-    className: `topology-edge topology-edge-${link.status.toLowerCase()}`,
-    style: {
-      stroke: ["UNOBSERVED", "UNKNOWN"].includes(link.status) ? "#94a3b8"
-        : ["HEALTHY", "RECOVERED"].includes(link.status) ? "#2563eb" : "#dc2626",
-      strokeDasharray: ["UNOBSERVED", "UNKNOWN"].includes(link.status) ? "6 4" : undefined,
-    },
-  }));
+  return links.map((link) => {
+    const status = link.status.toUpperCase();
+    const unobserved = ["UNOBSERVED", "UNKNOWN"].includes(status);
+    const stroke = unobserved ? "#64748b"
+      : ["HEALTHY", "RECOVERED"].includes(status) ? "#1d4ed8"
+        : status === "DEGRADED" ? "#b45309" : "#dc2626";
+    return {
+      id: String(link.id),
+      source: link.source,
+      target: link.target,
+      label: link.source_interface && link.target_interface
+        ? `${link.source_interface} — ${link.target_interface}`
+        : link.connection_type,
+      labelStyle: { fill: "#172b4d", fontSize: 11, fontWeight: 600 },
+      labelBgStyle: { fill: "#fff", fillOpacity: 0.96 },
+      labelBgPadding: [6, 3],
+      labelBgBorderRadius: 4,
+      className: `topology-edge topology-edge-${status.toLowerCase()}`,
+      style: {
+        stroke,
+        strokeWidth: 3,
+        strokeDasharray: unobserved ? "7 5" : undefined,
+      },
+    };
+  });
 }
 
 export default function TopologyWorkspace({ isAdmin }) {
@@ -217,37 +226,11 @@ export default function TopologyWorkspace({ isAdmin }) {
   };
 
   const onNodesChange = useCallback((changes) => {
-    setNodes((current) => changes.reduce((updated, change) => {
-      if (change.type === "remove") {
-        return updated.filter((node) => node.id !== change.id);
-      }
-      return updated.map((node) => {
-        if (node.id !== change.id) return node;
-        if (change.type === "position") {
-          return {
-            ...node,
-            position: change.position || node.position,
-            dragging: change.dragging ?? node.dragging,
-          };
-        }
-        if (change.type === "select") return { ...node, selected: change.selected };
-        return node;
-      });
-    }, current));
+    setNodes((current) => changes.applyTo(current));
   }, []);
 
   const onEdgesChange = useCallback((changes) => {
-    setEdges((current) => changes.reduce((updated, change) => {
-      if (change.type === "remove") {
-        return updated.filter((edge) => edge.id !== change.id);
-      }
-      if (change.type === "select") {
-        return updated.map((edge) => edge.id === change.id
-          ? { ...edge, selected: change.selected }
-          : edge);
-      }
-      return updated;
-    }, current));
+    setEdges((current) => changes.applyTo(current));
   }, []);
 
   const onConnect = useCallback((connection) => {
@@ -544,6 +527,7 @@ export default function TopologyWorkspace({ isAdmin }) {
             <ReactFlow
               nodes={nodes}
               edges={edges}
+              forceColorMode="light"
               onInit={(instance) => { flowRef.current = instance; }}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
@@ -566,7 +550,10 @@ export default function TopologyWorkspace({ isAdmin }) {
               nodesConnectable={isAdmin}
               elementsSelectable
               deleteKeyCode={null}
+              minZoom={0.3}
+              maxZoom={1.5}
               fitView
+              fitViewOptions={{ padding: 0.2, maxZoom: 1.2 }}
             >
               <Background gap={24} size={1} />
               <Controls showInteractive={false} />
@@ -676,7 +663,7 @@ export default function TopologyWorkspace({ isAdmin }) {
               <h3>Topology details</h3>
               <p className="topology-help">
                 {topology?.devices?.length
-                  ? "Select a device or connection to edit its properties. Connect devices by dragging between their handles."
+                  ? "Select a device or connection to edit its properties. Connect devices by dragging between their handles. Blue handles are the connection points."
                   : "Drag a device from the library onto the canvas to create a network."}
               </p>
               <dl className="topology-details">
@@ -695,6 +682,10 @@ export default function TopologyWorkspace({ isAdmin }) {
         <span>{topology?.links?.length ?? "—"} Connections</span>
         <span>Mode: {topology?.mode || "SIMULATION"}</span>
         <span>Topology: {topology === null ? "UNAVAILABLE" : topology.devices.length ? "CONFIGURED" : "EMPTY"}</span>
+        <span className="topology-status-key"><i className="topology-status-dot topology-status-healthy" />Healthy link</span>
+        <span className="topology-status-key"><i className="topology-status-dot topology-status-degraded" />Degraded link</span>
+        <span className="topology-status-key"><i className="topology-status-dot topology-status-failed" />Failed link</span>
+        <span className="topology-status-key"><i className="topology-status-dot topology-status-unobserved" />Unobserved</span>
       </div>
     </section>
   );
