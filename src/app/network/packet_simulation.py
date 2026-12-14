@@ -178,7 +178,7 @@ def iter_packet_events(
         destination_device_id,
         destination_ip,
     )
-    selected_route = route["path"] if route["available"] else []
+    selected_route = route.get("path") or []
     yield make_event(
         "ROUTE_LOOKUP",
         "PROCESSING",
@@ -188,9 +188,10 @@ def iter_packet_events(
             "selected_route": selected_route,
             "route_available": route["available"],
             "routing_decision": route["decision"],
+            "routing_decisions": route.get("decisions", []),
         },
     )
-    if not route["available"]:
+    if not route["available"] and len(selected_route) <= 1:
         drop_reason = "NO_ROUTE"
         yield make_event(
             "PACKET_FAILED",
@@ -267,7 +268,7 @@ def iter_packet_events(
             details={"hop_number": hop_number, "device_type": device.device_type},
         )
 
-        if next_hop and device.device_type in ROUTER_TYPES:
+        if device_id != destination_device_id and device.device_type in ROUTER_TYPES:
             remaining_ttl -= 1
             yield make_event(
                 "TTL_DECREMENTED",
@@ -288,6 +289,20 @@ def iter_packet_events(
                 return outcome("DROPPED", selected_route)
 
         if next_hop is None:
+            if device_id != destination_device_id:
+                drop_reason = "NO_ROUTE"
+                reason = route["decision"].get("reason", "No route is available.")
+                yield make_event(
+                    "PACKET_FAILED",
+                    "FAILED",
+                    reason,
+                    device_id=device_id,
+                    details={
+                        "drop_reason": drop_reason,
+                        "routing_decision": route["decision"],
+                    },
+                )
+                return outcome("FAILED", selected_route)
             yield make_event(
                 "PACKET_DELIVERED",
                 "DELIVERED",
@@ -339,10 +354,22 @@ def iter_packet_events(
         interface_id = (
             link.source_interface if link.source_id == device_id else link.target_interface
         )
+        router_decision = next(
+            (
+                decision
+                for decision in route.get("decisions", [])
+                if decision.get("device_id") == device_id
+            ),
+            None,
+        )
         yield make_event(
             "FORWARDING_DECISION",
             "PROCESSING",
-            f"{device.name} selected {next_hop} as the next hop.",
+            (
+                router_decision["reason"]
+                if router_decision
+                else f"{device.name} forwarded toward {next_hop}."
+            ),
             device_id=device_id,
             link_id=link.id,
             details={
@@ -350,7 +377,12 @@ def iter_packet_events(
                 "next_hop": next_hop,
                 "interface_id": interface_id,
                 "decision": "FORWARD",
-                "reason": "Selected shortest available NetworkX topology path.",
+                "reason": (
+                    router_decision["reason"]
+                    if router_decision
+                    else "Forwarded over the selected layer-2 topology segment."
+                ),
+                "routing_decision": router_decision,
             },
         )
         yield make_event(

@@ -238,15 +238,28 @@ class PacketSimulationManager:
         }
         self._emit_persisted_event(simulation_id, packet.packet_id, event)
 
+    def _advance_packet(self, control, simulation_id, packet, generator):
+        with control.condition:
+            allowed, stepped = control.allow_event()
+            if not allowed:
+                return False, False, None, None
+            try:
+                event = next(generator)
+            except StopIteration as finished:
+                return True, stepped, None, finished.value
+            self._emit_persisted_event(simulation_id, packet.packet_id, event)
+            return True, stepped, event, None
+
     def _run(self, app, simulation_id, control):
         try:
             with app.app_context():
                 run = db.session.get(PacketSimulationRun, simulation_id)
                 if run is None:
                     return
-                run.status = "PAUSED" if control.is_paused() else "RUNNING"
-                run.started_at = utcnow()
-                db.session.commit()
+                with control.condition:
+                    run.status = "PAUSED" if control.paused else "RUNNING"
+                    run.started_at = utcnow()
+                    db.session.commit()
                 packet_records = db.session.scalars(
                     select(PacketSimulation)
                     .where(PacketSimulation.simulation_id == simulation_id)
@@ -272,7 +285,12 @@ class PacketSimulationManager:
                 while generators:
                     remaining = []
                     for packet, generator in generators:
-                        allowed, stepped = control.allow_event()
+                        allowed, stepped, event, result = self._advance_packet(
+                            control,
+                            simulation_id,
+                            packet,
+                            generator,
+                        )
                         if not allowed:
                             for pending_packet, _ in generators:
                                 db.session.refresh(pending_packet)
@@ -288,10 +306,7 @@ class PacketSimulationManager:
                                 to=f"simulation:{simulation_id}",
                             )
                             return
-                        try:
-                            event = next(generator)
-                        except StopIteration as finished:
-                            result = finished.value
+                        if result is not None:
                             db.session.refresh(packet)
                             packet.status = result["lifecycle_status"]
                             packet.forwarding_path = result["selected_route"] or result["forwarding_path"]
@@ -302,11 +317,6 @@ class PacketSimulationManager:
                             db.session.commit()
                             continue
 
-                        self._emit_persisted_event(
-                            simulation_id,
-                            packet.packet_id,
-                            event,
-                        )
                         delay_ms = event.get("details", {}).get("playback_delay_ms", 0)
                         if delay_ms and not control.wait_for_delay(delay_ms, stepped):
                             for pending_packet, _ in generators:

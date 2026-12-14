@@ -250,6 +250,139 @@ def test_admin_can_create_device_link_and_snapshot(client):
     assert response.json["snapshot"]["name"] == "Firewall test topology"
 
 
+def test_topology_history_supports_consecutive_undo_and_redo(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    csrf_token = login_response.json["csrf_token"]
+    topology = client.get("/api/topology").json
+
+    created_device = client.post(
+        "/api/topology/devices",
+        headers={
+            "X-CSRF-Token": csrf_token,
+            "If-Match": topology["version"],
+        },
+        json={
+            "device_id": "history-router",
+            "name": "History Router",
+            "device_type": "ROUTER",
+            "ip_address": "192.0.2.10/24",
+            "properties": {"vlan_id": 20},
+        },
+    )
+    assert created_device.status_code == 201, created_device.json
+    topology = client.get("/api/topology").json
+
+    created_link = client.post(
+        "/api/topology/links",
+        headers={
+            "X-CSRF-Token": csrf_token,
+            "If-Match": topology["version"],
+        },
+        json={
+            "source": "h1",
+            "target": "history-router",
+            "bandwidth": "100 Mbps",
+            "latency_ms": 8,
+        },
+    )
+    assert created_link.status_code == 201, created_link.json
+    with client.application.app_context():
+        db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        ).status = "DEGRADED"
+        db.session.commit()
+
+    topology = client.get("/api/topology").json
+    undo_link = client.post(
+        "/api/topology/undo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert undo_link.status_code == 200, undo_link.json
+    assert undo_link.json["history"] == {"can_undo": True, "can_redo": True}
+    topology = client.get("/api/topology").json
+    assert "history-router" in {item["device_id"] for item in topology["devices"]}
+    assert len(topology["links"]) == 6
+    assert next(item for item in topology["devices"] if item["device_id"] == "h1")["status"] == "DEGRADED"
+
+    undo_device = client.post(
+        "/api/topology/undo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert undo_device.status_code == 200, undo_device.json
+    topology = client.get("/api/topology").json
+    assert "history-router" not in {item["device_id"] for item in topology["devices"]}
+
+    redo_device = client.post(
+        "/api/topology/redo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert redo_device.status_code == 200, redo_device.json
+    topology = client.get("/api/topology").json
+    router = next(item for item in topology["devices"] if item["device_id"] == "history-router")
+    assert router["ip_address"] == "192.0.2.10/24"
+    assert router["properties"]["vlan_id"] == 20
+
+    redo_link = client.post(
+        "/api/topology/redo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert redo_link.status_code == 200, redo_link.json
+    topology = client.get("/api/topology").json
+    link = next(item for item in topology["links"] if item["target"] == "history-router")
+    assert link["bandwidth"] == "100 Mbps"
+    assert link["latency_ms"] == 8
+    assert link["status"] == "HEALTHY"
+    assert topology["history"] == {"can_undo": True, "can_redo": False}
+
+
+def test_topology_undo_rejects_stale_editor_versions(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    response = client.post(
+        "/api/topology/undo",
+        headers={
+            "X-CSRF-Token": login_response.json["csrf_token"],
+            "If-Match": "stale",
+        },
+    )
+    assert response.status_code == 409
+    assert "Topology changed" in response.json["error"]
+
+
+def test_new_topology_edit_discards_redo_branch(client):
+    login_response = login(client, "admin", "AdminPassword123!")
+    csrf_token = login_response.json["csrf_token"]
+    topology = client.get("/api/topology").json
+    created = client.post(
+        "/api/topology/devices",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+        json={"device_id": "branch-original", "name": "Original", "device_type": "HOST"},
+    )
+    assert created.status_code == 201
+
+    topology = client.get("/api/topology").json
+    undone = client.post(
+        "/api/topology/undo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert undone.status_code == 200
+    topology = client.get("/api/topology").json
+    assert topology["history"] == {"can_undo": False, "can_redo": True}
+
+    branched = client.post(
+        "/api/topology/devices",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+        json={"device_id": "branch-new", "name": "New branch", "device_type": "HOST"},
+    )
+    assert branched.status_code == 201
+    topology = client.get("/api/topology").json
+    assert topology["history"] == {"can_undo": True, "can_redo": False}
+    redo = client.post(
+        "/api/topology/redo",
+        headers={"X-CSRF-Token": csrf_token, "If-Match": topology["version"]},
+    )
+    assert redo.status_code == 409
+
+
 def test_analyst_cannot_mutate_topology(client):
     response = login(client, "analyst", "AnalystPassword123!")
     token = response.json["csrf_token"]

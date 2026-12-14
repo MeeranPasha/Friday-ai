@@ -35,8 +35,10 @@ SQLAlchemy persistence
 3. `NetworkEngine.refresh()` rebuilds the operational NetworkX graph.
 4. Monitoring and failure injection update simulated component state.
 5. The routing table combines connected networks with configured static and
-   default routes, selecting a matching route by longest prefix and metric.
-   The selected next hop is resolved against the active NetworkX topology.
+   default routes. A router or layer-3 switch selects its own matching route
+   by longest prefix and metric; NetworkX resolves only the layer-2 segment
+   toward that route's next hop. Routers without a matching route fail
+   forwarding rather than borrowing a global shortest path.
 6. Recovery verification sends persisted ICMP simulation probes through the
    active route and succeeds only when the simulated packet is delivered.
 7. Health, incidents, and alerts are recalculated and emitted through Socket.IO.
@@ -45,10 +47,20 @@ The application does not control physical devices or require an external
 network simulator. A bounded ICMP reachability simulation uses the persisted
 graph, endpoint IP syntax/family, component state, configured link latency and
 loss, and TTL handling at supported router types. This is not a full IP
-forwarding or protocol-stack implementation. Route selection supports
-connected networks and per-device static/default entries; topology path
-resolution remains a simplified NetworkX operation rather than per-router
-forwarding-table emulation.
+forwarding or protocol-stack implementation. Connected, static, and default
+routes use longest-prefix and metric selection. When routers are configured,
+each router makes a hop-by-hop forwarding decision from its own table, with a
+bounded hop limit and explicit missing-route/loop failures. In topologies
+without routers, NetworkX continues to resolve layer-2 paths for simple
+demonstrations.
+
+The latest 100 topology edit records are persisted as before/after
+configurations.
+Administrator-only undo and redo operations use the current topology version,
+preserve operational health state, and discard the redo branch after a new
+configuration edit. The additive `topology_history_entries` table is created
+by the application's existing `db.create_all()` startup step; existing
+topology and simulation rows are not rewritten.
 
 ## Packet event execution
 

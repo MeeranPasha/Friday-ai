@@ -125,11 +125,13 @@ demonstrate administrator topology, monitoring, ML training and settings.
 
 FRIDAY AI builds its own persisted network topology in the React Flow editor.
 Administrators can add, connect, configure, move, remove, snapshot, and import
-neutral JSON topologies. IP/subnet, gateway, interface addresses, VLANs, and
-link parameters are validated; edits can include the topology version to
-prevent stale overwrites. Imported device and link health remains unobserved;
-configuration data is not treated as proof of live connectivity. No external
-network simulator is required or controlled.
+neutral JSON topologies. The latest 100 edits can be undone and redone; history
+is persisted and branches are discarded after a new edit following an undo.
+IP/subnet, gateway, interface addresses, VLANs, and link parameters are
+validated; edits can include the topology version to prevent stale overwrites.
+Imported device and link health remains unobserved; configuration data is not
+treated as proof of live connectivity. No external network simulator is
+required or controlled.
 
 Topology JSON imports use `POST /api/topology/import` and replace the current
 topology after validation. The importer accepts `devices`/`nodes` and
@@ -142,8 +144,17 @@ injection, route selection, packet reachability simulation, and recovery
 verification do not configure physical network devices. ICMP simulation is a
 bounded graph-based model, not a complete IP or protocol-stack simulator.
 Connected routes and configured static/default routes use longest-prefix and
-metric selection; route forwarding still resolves against the simplified
-NetworkX topology rather than emulating each router's forwarding table.
+metric selection. When routers or layer-3 switches are present, forwarding is
+hop by hop: each forwarding device must select a matching route from its own
+routing table, and the topology graph is used only to resolve the layer-2
+segment to that route's next hop. A topology containing no router retains the
+simple NetworkX path behavior for layer-2 demonstrations.
+
+Topology history is available through the administrator-only
+`POST /api/topology/undo` and `POST /api/topology/redo` endpoints. Requests from
+the editor include `If-Match` with the loaded topology version; stale history
+operations are rejected rather than overwriting newer edits. Runtime health
+state is not rolled back by configuration undo/redo.
 
 ## Traffic and ML workflow
 

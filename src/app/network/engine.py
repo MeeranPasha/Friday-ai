@@ -131,6 +131,27 @@ class NetworkEngine:
                 "decision": {"reason": "Source or destination is not in the active topology."},
             }
 
+        router_nodes = {
+            device_id
+            for device_id, node in self._graph.nodes(data=True)
+            if node.get("type") in {
+                "ROUTER",
+                "CORE_ROUTER",
+                "EDGE_ROUTER",
+                "WIRELESS_ROUTER",
+                "GATEWAY",
+                "L3_SWITCH",
+                "CORE_SWITCH",
+            }
+        }
+        if router_nodes:
+            return self._forward_through_routing_tables(
+                source,
+                destination,
+                target_address,
+                router_nodes,
+            )
+
         candidates = []
         for route in self.routing_table(source):
             network = ipaddress.ip_network(route["destination_cidr"], strict=False)
@@ -211,6 +232,181 @@ class NetworkEngine:
                     if path["available"]
                     else "No connected or static route matched and no topology path is available."
                 ),
+            },
+        }
+
+    def _forward_through_routing_tables(
+        self,
+        source,
+        destination,
+        target_address,
+        router_nodes,
+        max_forwarding_hops=64,
+    ):
+        path = [source]
+        decisions = []
+        current = source
+        visited_routers = set()
+
+        for _ in range(max_forwarding_hops):
+            if current == destination:
+                first_decision = decisions[0] if decisions else {}
+                return {
+                    "path": path,
+                    "available": True,
+                    "decisions": decisions,
+                    "decision": {
+                        **first_decision,
+                        "reason": (
+                            f"Forwarded hop by hop using {len(decisions)} routing-table "
+                            f"decision(s)."
+                        ),
+                    },
+                }
+
+            if current in router_nodes:
+                if current in visited_routers:
+                    return self._routing_failure(
+                        path,
+                        decisions,
+                        f"Routing loop detected at {current}.",
+                    )
+                visited_routers.add(current)
+
+            matching_routes = []
+            for route in self.routing_table(current):
+                network = ipaddress.ip_network(route["destination_cidr"], strict=False)
+                if target_address.version == network.version and target_address in network:
+                    matching_routes.append((network.prefixlen, route["metric"], route))
+            matching_routes.sort(
+                key=lambda item: (
+                    -item[0],
+                    item[1],
+                    item[2]["type"] != "CONNECTED",
+                )
+            )
+            if not matching_routes:
+                return self._routing_failure(
+                    path,
+                    decisions,
+                    f"No route to {target_address} on forwarding device {current}.",
+                    device_id=current,
+                )
+
+            selected = matching_routes[0][2]
+            next_hop = destination
+            if selected["type"] in ("STATIC", "DEFAULT"):
+                next_hop = selected.get("next_hop_device_id")
+                if next_hop is None and selected.get("next_hop_ip"):
+                    try:
+                        next_hop = self._device_for_ip(
+                            ipaddress.ip_address(selected["next_hop_ip"])
+                        )
+                    except ValueError:
+                        next_hop = None
+                if next_hop is None:
+                    return self._routing_failure(
+                        path,
+                        decisions,
+                        f"Next hop for route {selected['destination_cidr']} is unresolved on {current}.",
+                        device_id=current,
+                        route=selected,
+                    )
+
+            if next_hop == current:
+                return self._routing_failure(
+                    path,
+                    decisions,
+                    f"Route on {current} points back to the same device.",
+                    device_id=current,
+                    route=selected,
+                )
+
+            segment = self._layer2_path(
+                current,
+                next_hop,
+                router_nodes,
+                allow_router_transit=selected["type"] == "CONNECTED",
+            )
+            if not segment["available"]:
+                return self._routing_failure(
+                    path,
+                    decisions,
+                    f"Next hop {next_hop} is unreachable from {current}.",
+                    device_id=current,
+                    route=selected,
+                )
+            if any(device_id in path[:-1] for device_id in segment["path"][1:]):
+                return self._routing_failure(
+                    path,
+                    decisions,
+                    f"Routing loop detected while forwarding from {current}.",
+                    device_id=current,
+                    route=selected,
+                )
+
+            reason = (
+                f"Longest-prefix match {selected['destination_cidr']} "
+                f"uses next hop {next_hop} with metric {selected['metric']}."
+                if selected["type"] in ("STATIC", "DEFAULT")
+                else f"Destination matches connected network {selected['destination_cidr']}."
+            )
+            decisions.append({
+                **selected,
+                "device_id": current,
+                "next_hop_device_id": next_hop,
+                "reason": reason,
+            })
+            path.extend(segment["path"][1:])
+            current = segment["path"][-1]
+
+        return self._routing_failure(
+            path,
+            decisions,
+            f"Forwarding stopped after {max_forwarding_hops} hops to prevent a routing loop.",
+        )
+
+    def _layer2_path(
+        self,
+        source,
+        destination,
+        router_nodes,
+        allow_router_transit=False,
+    ):
+        graph = self._graph
+        if not allow_router_transit:
+            blocked_routers = router_nodes - {source, destination}
+            graph = nx.subgraph_view(
+                self._graph,
+                filter_node=lambda node: node not in blocked_routers,
+            )
+        try:
+            path = nx.shortest_path(graph, source, destination, weight="weight")
+            if allow_router_transit:
+                first_router_index = next(
+                    (
+                        index
+                        for index, device_id in enumerate(path[1:-1], start=1)
+                        if device_id in router_nodes
+                    ),
+                    None,
+                )
+                if first_router_index is not None:
+                    path = path[:first_router_index + 1]
+            return {"path": path, "available": True}
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            return {"path": [], "available": False}
+
+    @staticmethod
+    def _routing_failure(path, decisions, reason, device_id=None, route=None):
+        return {
+            "path": path,
+            "available": False,
+            "decisions": decisions,
+            "decision": {
+                **(route or {}),
+                "device_id": device_id,
+                "reason": reason,
             },
         }
 

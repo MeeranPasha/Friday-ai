@@ -105,6 +105,7 @@ export default function TopologyWorkspace({ isAdmin }) {
   const flowRef = useRef(null);
   const fileRef = useRef(null);
   const [topology, setTopology] = useState(null);
+  const [history, setHistory] = useState({ can_undo: false, can_redo: false });
   const [snapshots, setSnapshots] = useState([]);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
   const [nodes, setNodes] = useState([]);
@@ -122,6 +123,7 @@ export default function TopologyWorkspace({ isAdmin }) {
   const loadTopology = useCallback(async () => {
     const data = await requestJson("/api/topology");
     setTopology(data);
+    setHistory(data.history || { can_undo: false, can_redo: false });
     setNodes(mapNodes(data.devices || []));
     setEdges(mapEdges(data.links || []));
     if (isAdmin) {
@@ -411,6 +413,17 @@ export default function TopologyWorkspace({ isAdmin }) {
     }, "Topology cleared.");
   };
 
+  const moveHistory = (direction) => {
+    perform(async () => {
+      await requestJson(`/api/topology/${direction}`, {
+        method: "POST",
+        headers: headers(csrfToken, false, topology?.version),
+      });
+      setSelectedDeviceId("");
+      setSelectedLinkId("");
+    }, direction === "undo" ? "Topology change undone." : "Topology change redone.");
+  };
+
   const onDrop = (event) => {
     event.preventDefault();
     if (!isAdmin) return;
@@ -432,6 +445,22 @@ export default function TopologyWorkspace({ isAdmin }) {
         </div>
         {isAdmin && (
           <div className="topology-toolbar-actions">
+            <button
+              type="button"
+              onClick={() => moveHistory("undo")}
+              disabled={busy || !history.can_undo}
+              aria-label="Undo topology change"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => moveHistory("redo")}
+              disabled={busy || !history.can_redo}
+              aria-label="Redo topology change"
+            >
+              Redo
+            </button>
             <label className="topology-button" htmlFor="topology-json-import">Import topology JSON</label>
             <input
               ref={fileRef}

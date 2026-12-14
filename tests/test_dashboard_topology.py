@@ -235,6 +235,103 @@ def test_static_route_uses_longest_prefix_and_packet_simulation_follows_next_hop
     assert decision["metric"] == 5
 
 
+def test_routers_forward_packets_using_each_router_routing_table(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        devices = {
+            device.device_id: device
+            for device in db.session.scalars(select(NetworkDevice)).all()
+        }
+        devices["h1"].ip_address = "192.0.2.1/24"
+        devices["h1"].properties = {
+            "ip_configuration": {"default_gateway": "192.0.2.2"},
+        }
+        devices["h2"].ip_address = "203.0.113.2/24"
+        devices["s2"].device_type = "ROUTER"
+        devices["s2"].ip_address = "192.0.2.2/24"
+        devices["s2"].properties = {
+            "static_routes": [
+                {
+                    "destination_cidr": "203.0.113.0/24",
+                    "next_hop_device_id": "s3",
+                    "metric": 1,
+                },
+                {
+                    "destination_cidr": "203.0.113.2/32",
+                    "next_hop_device_id": "s3",
+                    "metric": 100,
+                },
+                {
+                    "destination_cidr": "203.0.113.2/32",
+                    "next_hop_device_id": "s4",
+                    "metric": 50,
+                },
+            ],
+        }
+        devices["s4"].device_type = "ROUTER"
+        devices["s4"].ip_address = "203.0.113.1/24"
+        db.session.commit()
+
+    simulation = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={"source_device_id": "h1", "destination_device_id": "h2"},
+    )
+    assert simulation.status_code == 201, simulation.json
+    packet = simulation.json["packets"][0]
+    assert packet["status"] == "SUCCESS"
+    assert packet["forwarding_path"] == ["h1", "s1", "s2", "s4", "h2"]
+    route_lookup = next(
+        event for event in packet["events"] if event["event_type"] == "ROUTE_LOOKUP"
+    )
+    decisions = route_lookup["details"]["routing_decisions"]
+    assert [(item["device_id"], item["next_hop_device_id"]) for item in decisions] == [
+        ("h1", "s2"),
+        ("s2", "s4"),
+        ("s4", "h2"),
+    ]
+    assert decisions[1]["destination_cidr"] == "203.0.113.2/32"
+    assert decisions[1]["metric"] == 50
+    forwarding = [
+        event["details"]["routing_decision"]
+        for event in packet["events"]
+        if event["event_type"] == "FORWARDING_DECISION"
+        and event["device_id"] in {"s2", "s4"}
+    ]
+    assert [item["type"] for item in forwarding] == ["STATIC", "CONNECTED"]
+
+
+def test_router_without_matching_route_does_not_use_global_topology_path(app, client):
+    headers = login_as(client, "admin")
+    with app.app_context():
+        devices = {
+            device.device_id: device
+            for device in db.session.scalars(select(NetworkDevice)).all()
+        }
+        devices["h1"].ip_address = "192.0.2.1/24"
+        devices["h1"].properties = {
+            "ip_configuration": {"default_gateway": "192.0.2.2"},
+        }
+        devices["h2"].ip_address = "203.0.113.2/24"
+        devices["s2"].device_type = "ROUTER"
+        devices["s2"].ip_address = "192.0.2.2/24"
+        db.session.commit()
+
+    simulation = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={"source_device_id": "h1", "destination_device_id": "h2"},
+    )
+    assert simulation.status_code == 201, simulation.json
+    packet = simulation.json["packets"][0]
+    assert packet["status"] == "FAILED"
+    assert packet["drop_reason"] == "NO_ROUTE"
+    route_lookup = next(
+        event for event in packet["events"] if event["event_type"] == "ROUTE_LOOKUP"
+    )
+    assert "No route" in route_lookup["details"]["routing_decision"]["reason"]
+
+
 def test_stale_topology_version_is_rejected_without_overwriting_latest_state(client):
     headers = login_as(client, "admin")
     current_version = client.get("/api/topology").json["version"]

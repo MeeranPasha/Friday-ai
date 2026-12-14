@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from io import StringIO
 import csv
 
-from flask import Blueprint, current_app, jsonify, request, Response
+from flask import Blueprint, current_app, g, jsonify, request, Response
 from flask_login import current_user, login_required
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import selectinload
@@ -30,6 +30,7 @@ from .models import (
     RecoveryVerification,
     Role,
     SystemSetting,
+    TopologyHistoryEntry,
     TopologySnapshot,
     TrafficObservation,
     User,
@@ -242,6 +243,164 @@ def _topology_version():
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _topology_configuration():
+    devices = [
+        device.to_dict()
+        for device in db.session.scalars(
+            select(NetworkDevice).order_by(NetworkDevice.device_id)
+        ).all()
+    ]
+    links = [
+        link.to_dict()
+        for link in db.session.scalars(
+            select(NetworkLink).order_by(NetworkLink.id)
+        ).all()
+    ]
+    for item in devices + links:
+        item.pop("status", None)
+    return {"devices": devices, "links": links}
+
+
+def _topology_statuses():
+    return {
+        "devices": {
+            device.device_id: device.status
+            for device in db.session.scalars(select(NetworkDevice)).all()
+        },
+        "links": {
+            str(link.id): link.status
+            for link in db.session.scalars(select(NetworkLink)).all()
+        },
+    }
+
+
+def _topology_history_cursor():
+    setting = db.session.get(SystemSetting, "topology_history_cursor")
+    if setting is None:
+        return 0
+    try:
+        return int(setting.value)
+    except ValueError:
+        current_app.logger.error("Invalid topology history cursor in system settings.")
+        return 0
+
+
+def _topology_history_state():
+    cursor = _topology_history_cursor()
+    return {
+        "can_undo": db.session.scalar(
+            select(TopologyHistoryEntry.id)
+            .where(TopologyHistoryEntry.id <= cursor)
+            .limit(1)
+        ) is not None,
+        "can_redo": db.session.scalar(
+            select(TopologyHistoryEntry.id)
+            .where(TopologyHistoryEntry.id > cursor)
+            .limit(1)
+        ) is not None,
+    }
+
+
+def _replace_topology_configuration(configuration, saved_statuses):
+    from .network.topology_import import normalize_topology
+
+    if not isinstance(configuration, dict):
+        raise ValueError("Topology history configuration is invalid.")
+    normalized = normalize_topology(configuration)
+    current_devices = {
+        device.device_id: device.status
+        for device in db.session.scalars(select(NetworkDevice)).all()
+    }
+    current_links = {
+        link.id: link.status
+        for link in db.session.scalars(select(NetworkLink)).all()
+    }
+    saved_statuses = saved_statuses if isinstance(saved_statuses, dict) else {}
+    saved_device_statuses = saved_statuses.get("devices")
+    saved_device_statuses = saved_device_statuses if isinstance(saved_device_statuses, dict) else {}
+    saved_link_statuses = saved_statuses.get("links")
+    saved_link_statuses = saved_link_statuses if isinstance(saved_link_statuses, dict) else {}
+    saved_device_ids = {
+        item.get("device_id"): item.get("id")
+        for item in configuration.get("devices", [])
+        if isinstance(item, dict)
+    }
+    saved_link_ids = {
+        item.get("id"): item
+        for item in configuration.get("links", [])
+        if isinstance(item, dict)
+    }
+
+    db.session.execute(delete(NetworkLink))
+    db.session.execute(delete(NetworkDevice))
+    restored_devices = []
+    for item in normalized["devices"]:
+        device = NetworkDevice(
+            device_id=item["device_id"],
+            name=item["name"],
+            device_type=item["device_type"],
+            ip_address=item["ip_address"],
+            location=item["location"],
+            position_x=item["position_x"],
+            position_y=item["position_y"],
+            properties=item["properties"],
+            status=current_devices.get(
+                item["device_id"],
+                saved_device_statuses.get(item["device_id"], "UNOBSERVED"),
+            ),
+        )
+        database_id = saved_device_ids.get(item["device_id"])
+        if isinstance(database_id, int) and not isinstance(database_id, bool) and database_id > 0:
+            device.id = database_id
+        restored_devices.append(device)
+    db.session.add_all(restored_devices)
+    db.session.flush()
+
+    restored_links = []
+    for item in normalized["links"]:
+        saved = next(
+            (
+                original
+                for original in saved_link_ids.values()
+                if {
+                    original.get("source"),
+                    original.get("target"),
+                } == {item["source_id"], item["target_id"]}
+            ),
+            {},
+        )
+        link = NetworkLink(
+            source_id=item["source_id"],
+            target_id=item["target_id"],
+            weight=item["weight"],
+            status=current_links.get(
+                saved.get("id"),
+                saved_link_statuses.get(str(saved.get("id")), "UNOBSERVED"),
+            ),
+            connection_type=item["connection_type"],
+            source_interface=item["source_interface"],
+            target_interface=item["target_interface"],
+            bandwidth=item["bandwidth"],
+            latency_ms=item["latency_ms"],
+            packet_loss=item["packet_loss"],
+            administrative_state=item["administrative_state"],
+        )
+        link_id = saved.get("id")
+        if isinstance(link_id, int) and not isinstance(link_id, bool) and link_id > 0:
+            link.id = link_id
+        restored_links.append(link)
+    db.session.add_all(restored_links)
+
+
+def _set_topology_history_cursor(cursor):
+    setting = db.session.get(SystemSetting, "topology_history_cursor")
+    if setting is None:
+        setting = SystemSetting(key="topology_history_cursor", value=str(cursor))
+        db.session.add(setting)
+    else:
+        setting.value = str(cursor)
+
+
 TOPOLOGY_MUTATION_ENDPOINTS = {
     "api.import_topology",
     "api.create_topology_device",
@@ -254,6 +413,7 @@ TOPOLOGY_MUTATION_ENDPOINTS = {
     "api.restore_topology_link",
     "api.load_topology_snapshot",
 }
+TOPOLOGY_HISTORY_ENDPOINTS = {"api.undo_topology", "api.redo_topology"}
 
 
 def _dashboard_metrics():
@@ -374,7 +534,7 @@ def csrf_guard():
         return response
     expected_version = request.headers.get("If-Match")
     if (
-        request.endpoint in TOPOLOGY_MUTATION_ENDPOINTS
+        request.endpoint in TOPOLOGY_MUTATION_ENDPOINTS | TOPOLOGY_HISTORY_ENDPOINTS
         and expected_version is not None
         and expected_version.strip('"') != _topology_version()
     ):
@@ -382,7 +542,53 @@ def csrf_guard():
             "error": "Topology changed since it was loaded. Refresh before saving changes.",
             "version": _topology_version(),
         }), 409
+    if request.endpoint in TOPOLOGY_MUTATION_ENDPOINTS:
+        g.topology_history_before = _topology_configuration()
+        g.topology_history_before_statuses = _topology_statuses()
     return None
+
+
+@api_bp.after_request
+def record_topology_history(response):
+    if (
+        response.status_code < 200
+        or response.status_code >= 300
+        or request.endpoint not in TOPOLOGY_MUTATION_ENDPOINTS
+        or not hasattr(g, "topology_history_before")
+    ):
+        return response
+
+    after_configuration = _topology_configuration()
+    before_configuration = g.topology_history_before
+    if before_configuration == after_configuration:
+        return response
+    after_statuses = _topology_statuses()
+
+    cursor = _topology_history_cursor()
+    db.session.execute(
+        delete(TopologyHistoryEntry).where(TopologyHistoryEntry.id > cursor)
+    )
+    entry = TopologyHistoryEntry(
+        before_configuration=before_configuration,
+        after_configuration=after_configuration,
+        before_statuses=g.topology_history_before_statuses,
+        after_statuses=after_statuses,
+        actor_id=current_user.id if current_user.is_authenticated else None,
+    )
+    db.session.add(entry)
+    db.session.flush()
+    _set_topology_history_cursor(entry.id)
+    expired_ids = db.session.scalars(
+        select(TopologyHistoryEntry.id)
+        .order_by(TopologyHistoryEntry.id.desc())
+        .offset(100)
+    ).all()
+    if expired_ids:
+        db.session.execute(
+            delete(TopologyHistoryEntry).where(TopologyHistoryEntry.id.in_(expired_ids))
+        )
+    db.session.commit()
+    return response
 
 
 def roles_required(*allowed_roles):
@@ -2078,6 +2284,7 @@ def get_topology():
                 for device_id in sorted(engine.graph().nodes)
             ],
             "version": _topology_version(),
+            "history": _topology_history_state(),
         }
     )
 
@@ -2515,6 +2722,78 @@ def restore_topology_link(link_id):
         "link": link.to_dict(),
         "restored_incidents": [incident.to_dict() for incident in restored_incidents],
     })
+
+
+def _move_topology_history(direction):
+    cursor = _topology_history_cursor()
+    if direction == "undo":
+        entry = db.session.scalar(
+            select(TopologyHistoryEntry)
+            .where(TopologyHistoryEntry.id <= cursor)
+            .order_by(TopologyHistoryEntry.id.desc())
+            .limit(1)
+        )
+        if entry is None:
+            return jsonify({"error": "There are no topology changes to undo."}), 409
+        expected = entry.after_configuration
+        target = entry.before_configuration
+        target_statuses = entry.before_statuses
+    else:
+        entry = db.session.scalar(
+            select(TopologyHistoryEntry)
+            .where(TopologyHistoryEntry.id > cursor)
+            .order_by(TopologyHistoryEntry.id)
+            .limit(1)
+        )
+        if entry is None:
+            return jsonify({"error": "There are no topology changes to redo."}), 409
+        expected = entry.before_configuration
+        target = entry.after_configuration
+        target_statuses = entry.after_statuses
+
+    if _topology_configuration() != expected:
+        return jsonify({
+            "error": "Topology history no longer matches the current configuration. Refresh before continuing.",
+            "version": _topology_version(),
+        }), 409
+
+    try:
+        _replace_topology_configuration(target, target_statuses)
+    except (TypeError, ValueError) as error:
+        db.session.rollback()
+        current_app.logger.exception("Stored topology history could not be restored.")
+        return jsonify({"error": "Topology history could not be restored safely."}), 409
+
+    if direction == "undo":
+        previous_id = db.session.scalar(
+            select(TopologyHistoryEntry.id)
+            .where(TopologyHistoryEntry.id < entry.id)
+            .order_by(TopologyHistoryEntry.id.desc())
+            .limit(1)
+        )
+        _set_topology_history_cursor(previous_id or 0)
+    else:
+        _set_topology_history_cursor(entry.id)
+    db.session.commit()
+    current_app.extensions["friday_active_route"] = None
+    _network_engine().refresh()
+    return jsonify({
+        direction: True,
+        "version": _topology_version(),
+        "history": _topology_history_state(),
+    })
+
+
+@api_bp.post("/topology/undo")
+@roles_required("ADMINISTRATOR")
+def undo_topology():
+    return _move_topology_history("undo")
+
+
+@api_bp.post("/topology/redo")
+@roles_required("ADMINISTRATOR")
+def redo_topology():
+    return _move_topology_history("redo")
 
 
 @api_bp.get("/topology/snapshots")

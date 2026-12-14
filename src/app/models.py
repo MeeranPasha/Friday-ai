@@ -173,6 +173,18 @@ class TopologySnapshot(db.Model):
     created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
 
 
+class TopologyHistoryEntry(db.Model):
+    __tablename__ = "topology_history_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    before_configuration: Mapped[dict] = mapped_column(db.JSON, nullable=False)
+    after_configuration: Mapped[dict] = mapped_column(db.JSON, nullable=False)
+    before_statuses: Mapped[dict] = mapped_column(db.JSON, nullable=False)
+    after_statuses: Mapped[dict] = mapped_column(db.JSON, nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(db.ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+
+
 class MonitoringObservation(db.Model):
     __tablename__ = "monitoring_observations"
 
