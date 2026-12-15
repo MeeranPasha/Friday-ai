@@ -114,6 +114,8 @@ describe("FRIDAY dashboard implementation", () => {
       "utf8",
     );
     expect(topology).toContain("Create Packet");
+    expect(topology).toContain("PacketPduIcon");
+    expect(topology).not.toContain('aria-hidden="true">✉');
     expect(topology).toContain("waiting-source");
     expect(topology).toContain("packetSourceId");
     expect(topology).toContain("packetDestinationId");

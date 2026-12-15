@@ -109,6 +109,25 @@ function mapEdges(links) {
   });
 }
 
+function PacketPduIcon({ size = 20 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="3" y="5" width="12" height="14" rx="2" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1.2" />
+      <rect x="5.5" y="8" width="7" height="1.5" rx=".75" fill="#FFFFFF" />
+      <rect x="5.5" y="11" width="5" height="1.5" rx=".75" fill="#DBEAFE" />
+      <rect x="5.5" y="14" width="7" height="1.5" rx=".75" fill="#DBEAFE" />
+      <path d="M15 12h5m-2.5-2.5L20 12l-2.5 2.5" stroke="#22C55E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export default function TopologyWorkspace({ isAdmin }) {
   const { csrfToken, realtimeSocket } = useAuth();
   const flowRef = useRef(null);
@@ -620,7 +639,7 @@ export default function TopologyWorkspace({ isAdmin }) {
               }}
               onClick={activatePacketTool}
             >
-              <span aria-hidden="true">✉</span>
+              <span className="topology-packet-tool-icon"><PacketPduIcon size={22} /></span>
               Create Packet
             </button>
             <button
@@ -782,7 +801,7 @@ export default function TopologyWorkspace({ isAdmin }) {
               style={{ left: packetMarker.x, top: packetMarker.y }}
               aria-label={`Packet at ${packetMarker.toDeviceId || "network hop"}`}
             >
-              ✉
+              <PacketPduIcon size={24} />
             </div>
           )}
         </article>

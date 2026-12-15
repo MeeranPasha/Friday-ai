@@ -59,6 +59,11 @@
   font-size:13px;
   box-shadow:0 0 10px rgba(37,99,235,.35);
 }
+.topology-packet-tool .topology-packet-tool-icon{
+  border-radius:6px;
+  background:#dbeafe;
+  box-shadow:none;
+}
 .topology-packet-tool.selected{
   border-color:#2563eb !important;
   background:#dbeafe !important;
@@ -106,14 +111,14 @@
 .topology-packet-marker{
   position:absolute;
   z-index:20;
-  width:32px;
-  height:32px;
+  width:36px;
+  height:36px;
   transform:translate(-50%,-50%);
   display:grid;
   place-items:center;
   border:2px solid #fff;
-  border-radius:50%;
-  background:#2563eb;
+  border-radius:8px;
+  background:#eff6ff;
   color:#fff;
   box-shadow:0 8px 22px rgba(37,99,235,.38);
   transition:left 360ms linear,top 360ms linear,transform 180ms ease;
