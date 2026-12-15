@@ -440,6 +440,7 @@ class PacketSimulationEvent(db.Model):
         return {
             "event_id": self.id,
             "simulation_id": self.packet.simulation_id,
+            "packet_id": self.packet.packet_id,
             "sequence": self.sequence,
             "event_type": self.event_type,
             "device_id": self.device_id,

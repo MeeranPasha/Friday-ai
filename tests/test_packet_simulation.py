@@ -260,6 +260,10 @@ def test_icmp_simulation_records_actual_path_events_and_dashboard_metrics(app, c
     assert history.status_code == 200
     assert history.json["packets"][0]["packet_id"] == result["packet_id"]
     assert len(history.json["packets"][0]["events"]) == len(result["events"])
+    assert all(
+        event["packet_id"] == result["packet_id"]
+        for event in history.json["packets"][0]["events"]
+    )
 
     dashboard = client.get("/api/admin/dashboard")
     assert dashboard.status_code == 200

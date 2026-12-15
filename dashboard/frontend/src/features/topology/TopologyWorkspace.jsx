@@ -447,6 +447,8 @@ export default function TopologyWorkspace({ isAdmin }) {
         setPacketPosition(packetId, position, event.device_id);
       } else if (position && event.event_type === "HOP_ARRIVED") {
         setPacketPosition(packetId, position, event.device_id);
+      } else if (position && ["PACKET_DROPPED", "PACKET_FAILED", "PACKET_CANCELLED", "PACKET_DELIVERED"].includes(event.event_type)) {
+        setPacketPosition(packetId, position, event.device_id);
       }
 
       if (event.link_id) {

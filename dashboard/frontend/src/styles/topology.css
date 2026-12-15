@@ -160,6 +160,13 @@
 .topology-node-packet-destination{
   border:2px solid #7c3aed !important;
 }
+.topology-packet-marker-failed{
+  filter:drop-shadow(0 7px 10px rgba(220,38,38,.38));
+}
+.topology-packet-marker-failed::after{
+  border-color:rgba(220,38,38,.55);
+  animation-duration:500ms;
+}
 .topology-edge-packet-active{
   filter:drop-shadow(0 0 6px rgba(37,99,235,.75));
   animation:topologyPacketLink 900ms ease-in-out infinite alternate;

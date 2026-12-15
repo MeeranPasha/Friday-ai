@@ -122,6 +122,7 @@ describe("FRIDAY dashboard implementation", () => {
     expect(topology).toContain("/api/simulation/packets");
     expect(topology).toContain("simulation:event");
     expect(topology).toContain("LINK_TRANSMISSION_STARTED");
+    expect(topology).toContain('"PACKET_DROPPED", "PACKET_FAILED", "PACKET_CANCELLED", "PACKET_DELIVERED"');
     expect(css).toContain(".topology-packet-marker");
   });
 });
