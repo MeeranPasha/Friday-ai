@@ -19,6 +19,9 @@ def handle_connect():
         return False
     with _CONNECTED_USERS_LOCK:
         _CONNECTED_USER_IDS[request.sid] = current_user.id
+    join_room("authenticated")
+    if current_user.role:
+        join_room(f"role:{current_user.role.name}")
     return True
 
 
@@ -39,6 +42,10 @@ def revoke_simulation_room_access(user_id):
             for room in rooms:
                 if room.startswith("simulation:"):
                     socketio.server.leave_room(sid, room, namespace="/")
+            try:
+                socketio.server.disconnect(sid, namespace="/")
+            except Exception:
+                pass
 
 
 @socketio.on("simulation:subscribe")

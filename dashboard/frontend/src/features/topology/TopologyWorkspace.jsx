@@ -110,7 +110,7 @@ function mapEdges(links) {
 }
 
 export default function TopologyWorkspace({ isAdmin }) {
-  const { csrfToken } = useAuth();
+  const { csrfToken, realtimeSocket } = useAuth();
   const flowRef = useRef(null);
   const fileRef = useRef(null);
   const [topology, setTopology] = useState(null);
@@ -128,6 +128,15 @@ export default function TopologyWorkspace({ isAdmin }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [warnings, setWarnings] = useState([]);
+  const [packetToolState, setPacketToolState] = useState("idle");
+  const [packetSourceId, setPacketSourceId] = useState("");
+  const [packetDestinationId, setPacketDestinationId] = useState("");
+  const [packetProtocol, setPacketProtocol] = useState("ICMP");
+  const [packetSize, setPacketSize] = useState("64");
+  const [packetCount, setPacketCount] = useState("1");
+  const [packetRunId, setPacketRunId] = useState("");
+  const [packetResult, setPacketResult] = useState(null);
+  const [packetMarker, setPacketMarker] = useState(null);
 
   const loadTopology = useCallback(async () => {
     const data = await requestJson("/api/topology");
@@ -225,9 +234,174 @@ export default function TopologyWorkspace({ isAdmin }) {
     }, `${title} added to the topology.`);
   };
 
+  const activatePacketTool = () => {
+    if (!isAdmin) return;
+    setPacketToolState("waiting-source");
+    setPacketSourceId("");
+    setPacketDestinationId("");
+    setPacketResult(null);
+    setPacketMarker(null);
+    setSelectedLinkId("");
+    setNotice("Packet tool selected. Choose the source device.");
+  };
+
+  const cancelPacketSelection = () => {
+    setPacketToolState("idle");
+    setPacketSourceId("");
+    setPacketDestinationId("");
+    setPacketMarker(null);
+    setPacketResult(null);
+  };
+
+  const controlPacketFromTopology = async (action) => {
+    if (!packetRunId) return;
+    setError("");
+    try {
+      await requestJson(`/api/simulation/runs/${packetRunId}/${action}`, {
+        method: "POST",
+        headers: headers(csrfToken),
+      });
+    } catch (controlError) {
+      setError(controlError.message);
+    }
+  };
+
+  const resetPacketSelection = () => {
+    setPacketToolState("waiting-source");
+    setPacketSourceId("");
+    setPacketDestinationId("");
+    setPacketMarker(null);
+    setPacketResult(null);
+  };
+
+  const startPacketFromTopology = async () => {
+    if (!packetSourceId || !packetDestinationId || packetSourceId === packetDestinationId) {
+      setError("Choose a different source and destination device.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setPacketResult(null);
+    setPacketToolState("pending");
+    try {
+      const data = await requestJson("/api/simulation/packets", {
+        method: "POST",
+        headers: headers(csrfToken, true),
+        body: JSON.stringify({
+          source_device_id: packetSourceId,
+          destination_device_id: packetDestinationId,
+          protocol: packetProtocol,
+          packet_size: Number(packetSize),
+          count: Number(packetCount),
+          ttl: 64,
+          execution_mode: "live",
+          speed: 1,
+        }),
+      });
+      setPacketRunId(data.simulation_id);
+      setPacketToolState("running");
+      setNotice(`Packet simulation ${data.simulation_id} started.`);
+    } catch (startError) {
+      setPacketToolState("failed");
+      setError(startError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onNodesChange = useCallback((changes) => {
     setNodes((current) => changes.applyTo(current));
   }, []);
+
+  useEffect(() => {
+    if (!packetRunId || !realtimeSocket) return undefined;
+
+    const positionForDevice = (deviceId) => {
+      const device = topology?.devices?.find((item) => item.device_id === deviceId);
+      if (!device) return null;
+      const position = nodePosition(device, 0);
+      if (flowRef.current?.flowToScreenPosition) {
+        return flowRef.current.flowToScreenPosition({
+          x: position.x + 58,
+          y: position.y + 28,
+        });
+      }
+      return { x: position.x + 58, y: position.y + 28 };
+    };
+
+    const ingestEvent = (event) => {
+      if (event.simulation_id !== packetRunId) return;
+      const position = positionForDevice(event.device_id);
+      if (position) setPacketMarker({ ...position, toDeviceId: event.device_id });
+
+      if (event.link_id) {
+        setEdges((current) => current.map((edge) => (
+          String(edge.id) === String(event.link_id)
+            ? {
+                ...edge,
+                className: `${edge.className || ""} topology-edge-packet-active`,
+                style: { ...edge.style, stroke: "#2563eb", strokeWidth: 5 },
+              }
+            : edge
+        )));
+      }
+
+      if (event.event_type === "LINK_TRANSMISSION_STARTED") {
+        const from = positionForDevice(event.details?.from_device_id);
+        const to = positionForDevice(event.details?.to_device_id);
+        if (from) setPacketMarker({ ...from, toDeviceId: event.details?.to_device_id });
+        if (from && to) {
+          window.setTimeout(() => {
+            setPacketMarker({ ...to, toDeviceId: event.details?.to_device_id });
+          }, 180);
+        }
+      }
+
+      setNodes((current) => current.map((node) => {
+        const base = node.className
+          ?.replace(/\s?topology-node-packet-active/g, "")
+          ?.replace(/\s?topology-node-packet-source/g, "")
+          ?.replace(/\s?topology-node-packet-destination/g, "");
+        const active = node.id === event.device_id ? " topology-node-packet-active" : "";
+        const source = node.id === packetSourceId ? " topology-node-packet-source" : "";
+        const destination = node.id === packetDestinationId ? " topology-node-packet-destination" : "";
+        return { ...node, className: `${base || ""}${active}${source}${destination}` };
+      }));
+
+      if (["PACKET_DELIVERED", "PACKET_DROPPED", "PACKET_FAILED", "PACKET_CANCELLED"].includes(event.event_type)) {
+        const delivered = event.event_type === "PACKET_DELIVERED";
+        setPacketResult({
+          status: delivered ? "DELIVERED" : "FAILED",
+          eventType: event.event_type,
+          message: event.message,
+          dropReason: event.details?.drop_reason || null,
+        });
+        setPacketToolState(delivered ? "delivered" : "failed");
+      }
+    };
+
+    realtimeSocket.emit("simulation:subscribe", { simulation_id: packetRunId }, () => {});
+    realtimeSocket.on("simulation:event", ingestEvent);
+    realtimeSocket.on("simulation:status", (status) => {
+      if (status.simulation_id !== packetRunId) return;
+      if (status.status === "PAUSED") setPacketToolState("paused");
+      if (status.status === "RUNNING") setPacketToolState("running");
+      if (["COMPLETED", "FAILED", "CANCELLED"].includes(status.status)) {
+        setPacketToolState((current) => current === "delivered" ? "delivered" : status.status === "CANCELLED" ? "cancelled" : "failed");
+      }
+    });
+
+    fetch(`/api/simulation/runs/${packetRunId}/events?after_sequence=0`, { credentials: "include" })
+      .then((response) => response.json())
+      .then((data) => (data.events || []).forEach(ingestEvent))
+      .catch((replayError) => setError(replayError.message));
+
+    return () => {
+      realtimeSocket.emit("simulation:unsubscribe", { simulation_id: packetRunId });
+      realtimeSocket.off("simulation:event", ingestEvent);
+      realtimeSocket.off("simulation:status");
+    };
+  }, [packetRunId, realtimeSocket, topology, packetSourceId, packetDestinationId]);
 
   const onEdgesChange = useCallback((changes) => {
     setEdges((current) => changes.applyTo(current));
@@ -410,6 +584,10 @@ export default function TopologyWorkspace({ isAdmin }) {
   const onDrop = (event) => {
     event.preventDefault();
     if (!isAdmin) return;
+    if (event.dataTransfer.getData("application/friday-packet") === "ICMP") {
+      activatePacketTool();
+      return;
+    }
     const deviceType = event.dataTransfer.getData("application/friday-device");
     if (!DEVICE_LIBRARY.some(([type]) => type === deviceType)) return;
     const position = flowRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -428,6 +606,23 @@ export default function TopologyWorkspace({ isAdmin }) {
         </div>
         {isAdmin && (
           <div className="topology-toolbar-actions">
+            <button
+              type="button"
+              draggable
+              className={`topology-packet-tool${packetToolState !== "idle" ? " selected" : ""}`}
+              title="Create Packet"
+              aria-label="Create Packet"
+              aria-pressed={packetToolState !== "idle"}
+              onDragStart={(event) => {
+                event.dataTransfer.setData("application/friday-packet", "ICMP");
+                event.dataTransfer.effectAllowed="copy";
+                activatePacketTool();
+              }}
+              onClick={activatePacketTool}
+            >
+              <span aria-hidden="true">✉</span>
+              Create Packet
+            </button>
             <button
               type="button"
               onClick={() => moveHistory("undo")}
@@ -533,6 +728,27 @@ export default function TopologyWorkspace({ isAdmin }) {
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
               onNodeClick={(_, node) => {
+                if (packetToolState === "waiting-source") {
+                  setPacketSourceId(node.id);
+                  setPacketToolState("source-selected");
+                  setPacketDestinationId("");
+                  setNotice(`${topology?.devices?.find((item) => item.device_id === node.id)?.name || node.id} selected as source. Choose the destination device.`);
+                  setSelectedDeviceId(node.id);
+                  setSelectedLinkId("");
+                  return;
+                }
+                if (packetToolState === "source-selected" || packetToolState === "waiting-destination") {
+                  if (node.id === packetSourceId) {
+                    setError("Source and destination must be different devices.");
+                    return;
+                  }
+                  setPacketDestinationId(node.id);
+                  setPacketToolState("destination-selected");
+                  setNotice(`${topology?.devices?.find((item) => item.device_id === node.id)?.name || node.id} selected as destination. Start the packet.`);
+                  setSelectedDeviceId(node.id);
+                  setSelectedLinkId("");
+                  return;
+                }
                 setSelectedDeviceId(node.id);
                 setSelectedLinkId("");
               }}
@@ -560,10 +776,78 @@ export default function TopologyWorkspace({ isAdmin }) {
               <MiniMap pannable zoomable />
             </ReactFlow>
           )}
+          {packetMarker && (
+            <div
+              className={`topology-packet-marker topology-packet-marker-${packetToolState}`}
+              style={{ left: packetMarker.x, top: packetMarker.y }}
+              aria-label={`Packet at ${packetMarker.toDeviceId || "network hop"}`}
+            >
+              ✉
+            </div>
+          )}
         </article>
 
         <aside className="topology-control-panel" aria-label="Topology properties">
-          {selectedDevice ? (
+          {packetToolState !== "idle" ? (
+            <section className="topology-control-section packet-tool-panel" aria-live="polite">
+              <h3>Packet tool</h3>
+              <div className={`packet-tool-state packet-tool-state-${packetToolState}`}>
+                {packetToolState === "waiting-source" && "Waiting for source device"}
+                {packetToolState === "source-selected" && "Source selected"}
+                {packetToolState === "waiting-destination" && "Waiting for destination device"}
+                {packetToolState === "destination-selected" && "Destination selected"}
+                {packetToolState === "pending" && "Simulation pending"}
+                {packetToolState === "running" && "Simulation running"}
+                {packetToolState === "paused" && "Simulation paused"}
+                {packetToolState === "delivered" && "Packet delivered"}
+                {packetToolState === "failed" && "Packet failed"}
+                {packetToolState === "cancelled" && "Packet cancelled"}
+              </div>
+              <dl className="topology-details">
+                <div><dt>Source</dt><dd>{topology?.devices?.find((item) => item.device_id === packetSourceId)?.name || packetSourceId || "Not selected"}</dd></div>
+                <div><dt>Destination</dt><dd>{topology?.devices?.find((item) => item.device_id === packetDestinationId)?.name || packetDestinationId || "Not selected"}</dd></div>
+                <div><dt>Protocol</dt><dd>{packetProtocol}</dd></div>
+              </dl>
+              <label htmlFor="topology-packet-size">Packet size (bytes)</label>
+              <input id="topology-packet-size" type="number" min="1" max="65535" value={packetSize} onChange={(event) => setPacketSize(event.target.value)} disabled={busy || ["running", "pending"].includes(packetToolState)} />
+              <label htmlFor="topology-packet-count">Packet count</label>
+              <input id="topology-packet-count" type="number" min="1" max="20" value={packetCount} onChange={(event) => setPacketCount(event.target.value)} disabled={busy || ["running", "pending"].includes(packetToolState)} />
+              {packetResult && (
+                <div className={`packet-tool-result packet-tool-result-${packetResult.status.toLowerCase()}`}>
+                  <strong>{packetResult.status}</strong>
+                  <span>{packetResult.message}</span>
+                  {packetResult.dropReason && <small>Reason: {packetResult.dropReason}</small>}
+                </div>
+              )}
+              <div className="topology-packet-actions">
+                {packetToolState === "destination-selected" && (
+                  <button type="button" onClick={startPacketFromTopology} disabled={busy}>Start packet</button>
+                )}
+                {packetToolState === "running" && (
+                  <>
+                    <button type="button" onClick={() => controlPacketFromTopology("pause")} disabled={busy}>Pause</button>
+                    <button type="button" onClick={() => controlPacketFromTopology("stop")} disabled={busy}>Stop</button>
+                  </>
+                )}
+                {packetToolState === "paused" && (
+                  <>
+                    <button type="button" onClick={() => controlPacketFromTopology("resume")} disabled={busy}>Resume</button>
+                    <button type="button" onClick={() => controlPacketFromTopology("step")} disabled={busy}>Step</button>
+                    <button type="button" onClick={() => controlPacketFromTopology("stop")} disabled={busy}>Stop</button>
+                  </>
+                )}
+                {packetToolState === "source-selected" && (
+                  <button type="button" className="danger-button" onClick={() => setPacketToolState("waiting-destination")} disabled={busy}>
+                    Choose destination
+                  </button>
+                )}
+                {["delivered", "failed", "cancelled"].includes(packetToolState) && (
+                  <button type="button" onClick={resetPacketSelection} disabled={busy}>Create another packet</button>
+                )}
+                <button type="button" className="danger-button" onClick={cancelPacketSelection} disabled={busy && ["running", "pending"].includes(packetToolState)}>Cancel</button>
+              </div>
+            </section>
+          ) : selectedDevice ? (
             <section className="topology-control-section">
               <h3>Device properties</h3>
               <p className="topology-detail-meta">{selectedDevice.device_type.replaceAll("_", " ")} · {selectedDevice.status}</p>

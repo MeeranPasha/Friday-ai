@@ -83,4 +83,43 @@ describe("FRIDAY dashboard implementation", () => {
     expect(simulation).toContain("controlSimulation(\"pause\")");
     expect(dashboard).toContain('label: "Packet Simulation"');
   });
+
+  it("provides semantic Recorded Alerts category tabs backed by real alert filtering", () => {
+    const dashboard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
+      "utf8",
+    );
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/jarvis-dashboard.css"),
+      "utf8",
+    );
+    expect(dashboard).toContain("ALERT_CATEGORIES");
+    expect(dashboard).toContain('"CRITICAL", "WARNING", "INFORMATIONAL", "RECOVERY", "RESOLVED"');
+    expect(dashboard).toContain("function alertCategory(alert)");
+    expect(dashboard).toContain("aria-selected=");
+    expect(css).toContain(".alert-category-critical");
+    expect(css).toContain(".alert-category-warning");
+    expect(css).toContain(".alert-category-informational");
+    expect(css).toContain(".alert-category-recovery");
+    expect(css).toContain(".alert-category-resolved");
+  });
+
+  it("provides a topology packet tool with source, destination and backend event animation", () => {
+    const topology = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
+      "utf8",
+    );
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/topology.css"),
+      "utf8",
+    );
+    expect(topology).toContain("Create Packet");
+    expect(topology).toContain("waiting-source");
+    expect(topology).toContain("packetSourceId");
+    expect(topology).toContain("packetDestinationId");
+    expect(topology).toContain("/api/simulation/packets");
+    expect(topology).toContain("simulation:event");
+    expect(topology).toContain("LINK_TRANSMISSION_STARTED");
+    expect(css).toContain(".topology-packet-marker");
+  });
 });

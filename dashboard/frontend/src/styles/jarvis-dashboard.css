@@ -258,6 +258,42 @@ position:relative;min-height:100vh;color:var(--txt);font-family:var(--body);font
 :where(.fr-app) .chip{padding:5px 9px;border-radius:6px;border:1px solid var(--line2);background:rgba(6,20,38,.6);color:var(--mut);font:600 10px var(--mono);letter-spacing:.05em;cursor:pointer;transition:.2s}
 :where(.fr-app) .chip:hover{color:var(--txt);border-color:var(--line)}
 :where(.fr-app) .chip.on{color:#fff;border-color:var(--c,var(--cyan));background:rgba(34,230,255,.14)}
+:where(.fr-app) .alert-category-tabs{gap:8px}
+:where(.fr-app) .alert-category{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  min-height:34px;
+  padding:7px 10px;
+  border-width:1px;
+  border-style:solid;
+  border-color:color-mix(in srgb,var(--alert-category,var(--line)) 45%,var(--line2));
+  background:color-mix(in srgb,var(--alert-category,var(--cyan)) 8%,rgba(6,20,38,.92));
+  color:color-mix(in srgb,var(--alert-category,var(--txt)) 72%,var(--txt));
+  font-size:11px;
+  letter-spacing:.04em;
+}
+:where(.fr-app) .alert-category strong{
+  min-width:22px;
+  padding:2px 6px;
+  border-radius:999px;
+  background:var(--alert-category,var(--cyan));
+  color:#fff;
+  text-align:center;
+  line-height:1.2;
+}
+:where(.fr-app) .alert-category-all{--alert-category:var(--cyan);color:var(--txt)}
+:where(.fr-app) .alert-category-critical{--alert-category:#dc2626}
+:where(.fr-app) .alert-category-warning{--alert-category:#d97706}
+:where(.fr-app) .alert-category-informational{--alert-category:#2563eb}
+:where(.fr-app) .alert-category-recovery{--alert-category:#16a34a}
+:where(.fr-app) .alert-category-resolved{--alert-category:#64748b}
+:where(.fr-app) .alert-category.on{
+  border-color:var(--alert-category,var(--cyan));
+  background:color-mix(in srgb,var(--alert-category,var(--cyan)) 22%,rgba(6,20,38,.96));
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--alert-category,var(--cyan)) 18%,transparent);
+  color:#fff;
+}
 :where(.fr-app) .chip:focus-visible,
 :where(.fr-app) .hnav button:focus-visible,
 :where(.fr-app) .cbtn:focus-visible,

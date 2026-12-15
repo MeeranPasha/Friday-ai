@@ -123,6 +123,27 @@ demonstrate administrator topology, monitoring, ML training and settings.
 
 ## Standalone topology workflow
 
+### Recorded Alerts and packet tool
+
+The Command Centre **Recorded Alerts** section provides separate `ALL`,
+`CRITICAL`, `WARNING`, `INFORMATIONAL`, `RECOVERY`, and `RESOLVED` tabs. Tabs
+filter the real persisted alert records and display accurate counts; resolved
+alerts are identified by record status, and warning alerts include warning,
+high, medium, and low network/incident severities where applicable.
+
+The Network Topology toolbar includes a draggable `Create Packet` tool. Select
+the tool, click a source device, click a different destination device, and
+start the ICMP simulation. FRIDAY submits the source and destination IDs to
+`POST /api/simulation/packets`, subscribes to the existing persisted simulation
+room, and moves the packet marker only from `simulation:event` data emitted by
+the backend engine. Link highlights and destination delivery use the same
+backend events and persisted packet status.
+
+The first packet tool is intentionally limited to implemented ICMP
+simulations. UDP/TCP protocol workflows remain available in the existing
+Packet Simulation view; ARP, DNS, and DHCP are simplified educational protocol
+workflows rather than OS protocol stacks.
+
 FRIDAY AI builds its own persisted network topology in the React Flow editor.
 Administrators can add, connect, configure, move, remove, snapshot, and import
 neutral JSON topologies. The latest 100 edits can be undone and redone; history

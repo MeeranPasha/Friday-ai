@@ -276,7 +276,7 @@ def emit_network_event(event_type, entity_type=None, entity_id=None, details=Non
         "details": details or {},
         "network_health": health,
     }
-    socketio.emit("friday:event", event)
+    socketio.emit("friday:event", event, to="authenticated")
     return event
 
 

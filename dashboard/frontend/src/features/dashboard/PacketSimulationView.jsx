@@ -59,6 +59,8 @@ export default function PacketSimulationView({
   const [domain, setDomain] = useState("example.local");
   const [dnsRecords, setDnsRecords] = useState("example.local=192.0.2.100");
   const [dhcpPool, setDhcpPool] = useState("192.0.2.0/24");
+  const [failureScenario, setFailureScenario] = useState("LINK_FAILURE");
+  const [failureLinkId, setFailureLinkId] = useState("");
   const [running, setRunning] = useState(false);
   const [packets, setPackets] = useState([]);
   const [selectedPacketId, setSelectedPacketId] = useState("");
@@ -545,6 +547,40 @@ export default function PacketSimulationView({
     }
   }
 
+  async function injectFailure(manual = false) {
+    setRunning(true);
+    onError("");
+    try {
+      const payload = manual
+        ? {
+            scenario: failureScenario,
+            component_type: "LINK",
+            link_id: Number(failureLinkId),
+            component_id: `${topology.links.find((link) => String(link.id) === failureLinkId)?.source}-${topology.links.find((link) => String(link.id) === failureLinkId)?.target}`,
+          }
+        : {
+            scenario: failureScenario,
+            ...(failureLinkId ? { link_id: Number(failureLinkId) } : {}),
+          };
+      const data = await requestJson("/api/simulation/failure", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify(payload),
+      });
+      onNotice(data.duplicate_suppressed
+        ? "The selected failure incident already exists."
+        : `Failure detected. ${data.incident.backup_route ? `Backup route: ${data.incident.backup_route.join(" -> ")}` : "No alternate route was found."}`);
+      onRefresh();
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setRunning(false);
+    }
+  }
+
   async function resetScenario() {
     setRunning(true);
     onError("");
@@ -666,6 +702,27 @@ export default function PacketSimulationView({
           <label>DHCP pool (CIDR)<input value={dhcpPool} onChange={(event) => setDhcpPool(event.target.value)} /></label>
         )}
         <label>
+          Failure scenario
+          <select value={failureScenario} onChange={(event) => setFailureScenario(event.target.value)}>
+            <option value="LINK_FAILURE">Link failure</option>
+            <option value="ROUTER_FAILURE">Router failure</option>
+            <option value="INTERFACE_SHUTDOWN">Interface shutdown</option>
+            <option value="DEVICE_UNAVAILABLE">Device unavailable</option>
+            <option value="HIGH_LATENCY">High latency</option>
+            <option value="PACKET_LOSS">Packet loss</option>
+            <option value="CONGESTION">Congestion</option>
+          </select>
+        </label>
+        <label>
+          Target link
+          <select value={failureLinkId} onChange={(event) => setFailureLinkId(event.target.value)}>
+            <option value="">Automatic link selection</option>
+            {(topology?.links || []).map((link) => (
+              <option key={link.id} value={link.id}>{link.source} → {link.target}</option>
+            ))}
+          </select>
+        </label>
+        <label>
           Source device
           <select value={sourceId} onChange={(event) => setSourceId(event.target.value)} required>
             <option value="">Select a source</option>
@@ -744,6 +801,12 @@ export default function PacketSimulationView({
         <button type="button" onClick={reloadHistory} disabled={running || activeRun}>Reload history</button>
         <button type="button" onClick={clearCurrentView} disabled={running || activeRun}>Clear current view</button>
         <button type="button" className="danger" onClick={resetScenario} disabled={running || busy}>Reset scenario</button>
+        <button type="button" className="secondary danger" onClick={() => injectFailure(false)} disabled={running || busy}>
+          Inject failure automatically
+        </button>
+        <button type="button" className="secondary" onClick={() => injectFailure(true)} disabled={running || busy || !failureLinkId}>
+          Inject failure manually
+        </button>
         {selectedPacket && (
           <button type="button" onClick={predictSelectedFlow} disabled={running || activeRun}>
             Predict selected flow

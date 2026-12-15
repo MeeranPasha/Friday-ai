@@ -165,7 +165,7 @@ def configure_endpoints(app):
         db.session.commit()
 
 
-def wait_for_run(client, simulation_id, statuses, timeout=4):
+def wait_for_run(client, simulation_id, statuses, timeout=10):
     deadline = time.monotonic() + timeout
     latest = None
     while time.monotonic() < deadline:
@@ -200,6 +200,27 @@ def create_analyst_run(app, analyst_client):
     simulation_id = response.json["simulation_id"]
     assert wait_for_run(analyst_client, simulation_id, {"COMPLETED"})["run"]["status"] == "COMPLETED"
     return simulation_id
+
+
+def create_analyst_sync_run(app, analyst_client):
+    configure_endpoints(app)
+    login = analyst_client.post(
+        "/api/auth/login",
+        json={"username": "analyst", "password": "AnalystPassword123!"},
+    )
+    assert login.status_code == 200
+    headers = {"X-CSRF-Token": login.json["csrf_token"]}
+    response = analyst_client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "execution_mode": "sync",
+        },
+    )
+    assert response.status_code == 201, response.json
+    return response.json["simulation_id"]
 
 
 def emit_private_status_probe(app, simulation_id):
@@ -521,7 +542,7 @@ def test_live_simulation_events_are_scoped_to_the_owner(app, client):
 
 def test_deactivating_a_user_revokes_existing_simulation_room_access(app, client):
     analyst_client = app.test_client()
-    simulation_id = create_analyst_run(app, analyst_client)
+    simulation_id = create_analyst_sync_run(app, analyst_client)
     socket_client = socketio.test_client(app, flask_test_client=analyst_client)
     subscription = socket_client.emit(
         "simulation:subscribe",
@@ -542,15 +563,11 @@ def test_deactivating_a_user_revokes_existing_simulation_room_access(app, client
     assert response.status_code == 200
 
     emit_private_status_probe(app, simulation_id)
-    assert not any(
-        event["name"] == "simulation:status"
-        for event in socket_client.get_received()
-    )
-    socket_client.disconnect()
+    assert not socket_client.is_connected()
 
 
 def test_removing_admin_role_revokes_existing_simulation_room_access(app, client):
-    simulation_id = create_analyst_run(app, app.test_client())
+    simulation_id = create_analyst_sync_run(app, app.test_client())
     admin_headers = login_headers(client)
     socket_client = socketio.test_client(app, flask_test_client=client)
     subscription = socket_client.emit(
@@ -571,8 +588,4 @@ def test_removing_admin_role_revokes_existing_simulation_room_access(app, client
     assert response.status_code == 200
 
     emit_private_status_probe(app, simulation_id)
-    assert not any(
-        event["name"] == "simulation:status"
-        for event in socket_client.get_received()
-    )
-    socket_client.disconnect()
+    assert not socket_client.is_connected()

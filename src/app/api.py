@@ -1756,7 +1756,14 @@ def simulate_failure():
             payload["component_type"] = "DEVICE"
             payload["component_id"] = device.device_id
         else:
-            link = db.session.scalar(select(NetworkLink).limit(1))
+            requested_link_id = payload.get("link_id")
+            link = (
+                db.session.get(NetworkLink, requested_link_id)
+                if isinstance(requested_link_id, int)
+                else None
+            )
+            if link is None:
+                link = db.session.scalar(select(NetworkLink).limit(1))
             if link is None:
                 return jsonify({"error": "No link is available for this scenario"}), 404
             payload["component_type"] = "LINK"
@@ -1993,6 +2000,136 @@ def simulate_failure():
         )
     )
     db.session.commit()
+    if scenario and incident_status == "RECOVERING" and active_route:
+        from .network.packet_simulation import PacketConfigurationError, simulate_packet
+
+        verification_id = secrets.token_hex(18)
+        verification_run = PacketSimulationRun(
+            simulation_id=verification_id,
+            owner_id=current_user.id,
+            status="COMPLETED",
+            request_data={
+                "protocol": "ICMP",
+                "packet_size": 64,
+                "count": 3,
+                "automatic_verification_for_incident": incident.id,
+                "active_route": active_route,
+            },
+            started_at=utcnow(),
+        )
+        db.session.add(verification_run)
+        db.session.flush()
+        consecutive_successes = 0
+        verification_records = []
+        threshold = max(
+            1,
+            int(current_app.config.get("RECOVERY_SUCCESS_THRESHOLD", 3)),
+        )
+        for check_number in range(1, threshold + 1):
+            packet_id = secrets.token_hex(18)
+            try:
+                result = simulate_packet(
+                    engine=engine,
+                    simulation_id=verification_id,
+                    packet_id=packet_id,
+                    source_device_id=active_route[0],
+                    destination_device_id=active_route[-1],
+                    packet_size=64,
+                    ttl=64,
+                    random_seed=secrets.randbits(32),
+                )
+            except (LookupError, PacketConfigurationError) as error:
+                successful = False
+                details = f"Automatic verification packet could not be sent: {error}"
+            else:
+                successful = result["status"] == "SUCCESS"
+                details = (
+                    "Automatic ICMP verification packet delivered along "
+                    f"{' -> '.join(result['forwarding_path'])}."
+                    if successful
+                    else (
+                        "Automatic ICMP verification packet failed: "
+                        f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                    )
+                )
+                packet = PacketSimulation(
+                    simulation_id=verification_id,
+                    packet_id=packet_id,
+                    source_device_id=active_route[0],
+                    destination_device_id=active_route[-1],
+                    source_ip=result["source_ip"],
+                    destination_ip=result["destination_ip"],
+                    protocol="ICMP",
+                    packet_size=64,
+                    initial_ttl=64,
+                    remaining_ttl=result["remaining_ttl"],
+                    random_seed=result["random_seed"],
+                    status=result["status"],
+                    forwarding_path=result["forwarding_path"],
+                    latency_ms=result["latency_ms"],
+                    drop_reason=result["drop_reason"],
+                    started_at=datetime.fromisoformat(result["started_at"]),
+                    completed_at=datetime.fromisoformat(result["completed_at"]),
+                )
+                db.session.add(packet)
+                db.session.flush()
+                for event in result["events"]:
+                    verification_run.event_sequence += 1
+                    db.session.add(PacketSimulationEvent(
+                        packet_id=packet.id,
+                        sequence=verification_run.event_sequence,
+                        event_type=event["event_type"],
+                        device_id=event["device_id"],
+                        link_id=event["link_id"],
+                        status=event["status"],
+                        message=event["message"],
+                        details=event["details"],
+                        occurred_at=datetime.fromisoformat(event["occurred_at"]),
+                    ))
+            consecutive_successes = consecutive_successes + 1 if successful else 0
+            record = RecoveryVerification(
+                incident_id=incident.id,
+                check_number=check_number,
+                successful=successful,
+                details=details,
+            )
+            db.session.add(record)
+            verification_records.append(record)
+
+        verification_run.completed_at = utcnow()
+        if consecutive_successes >= threshold:
+            verified_ns = time.perf_counter_ns()
+            incident.status = "RECOVERY_VERIFIED"
+            incident.recovery_verified_ns = verified_ns
+            incident.recovery_verification_ms = (
+                verified_ns - incident.recovery_verification_started_ns
+            ) / 1_000_000 if incident.recovery_verification_started_ns else None
+            incident.total_recovery_ms = (
+                verified_ns - incident.failure_first_observed_ns
+            ) / 1_000_000
+            for alert in db.session.scalars(
+                select(Alert).where(
+                    Alert.incident_id == incident.id,
+                    Alert.status != "RESOLVED",
+                )
+            ).all():
+                alert.status = "RESOLVED"
+                alert.resolved_at = utcnow()
+            db.session.add(
+                Alert(
+                    incident_id=incident.id,
+                    category="NETWORK_RECOVERED",
+                    severity="RECOVERY",
+                    title="Automatic recovery verified",
+                    description="Automatic ICMP verification packets reached the destination.",
+                    affected_component=incident.affected_component_id,
+                    recommended_action="Close the incident after reviewing the recovery timeline.",
+                    status="OPEN",
+                )
+            )
+        else:
+            incident.status = "RECOVERY_FAILED"
+        db.session.commit()
     return jsonify({"incident": incident.to_dict(), "duplicate_suppressed": False}), 201
 
 

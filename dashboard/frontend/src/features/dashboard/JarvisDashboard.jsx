@@ -25,6 +25,22 @@ const SEV = {
   RECOVERY: { c: "#22f09a", rank: 0 },
 };
 const SEV_LIST = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "RECOVERY"];
+const ALERT_CATEGORIES = ["ALL", "CRITICAL", "WARNING", "INFORMATIONAL", "RECOVERY", "RESOLVED"];
+const ALERT_CATEGORY_COLOURS = {
+  CRITICAL: "#dc2626",
+  WARNING: "#d97706",
+  INFORMATIONAL: "#2563eb",
+  RECOVERY: "#16a34a",
+  RESOLVED: "#64748b",
+};
+
+function alertCategory(alert) {
+  if (alert.status === "RESOLVED") return "RESOLVED";
+  if (alert.sev === "RECOVERY") return "RECOVERY";
+  if (alert.sev === "CRITICAL") return "CRITICAL";
+  if (["HIGH", "MEDIUM", "LOW"].includes(alert.sev)) return "WARNING";
+  return "INFORMATIONAL";
+}
 
 function normalizeTopology(topology) {
   const devices = topology?.devices || [];
@@ -1008,11 +1024,14 @@ const HealthPanel = memo(function HealthPanel({ topology, selectedId, onSelect }
 /* ============================ ALERTS ============================ */
 const AlertsPanel = memo(function AlertsPanel({ alerts, onView }) {
   const [q, setQ] = useState("");
-  const [sev, setSev] = useState("ALL");
+  const [category, setCategory] = useState("ALL");
   const [sort, setSort] = useState({ key: "time", dir: "desc" });
   const rows = useMemo(() => {
     const ql = q.trim().toLowerCase();
-    const r = alerts.filter((a) => (sev === "ALL" || a.sev === sev) && (!ql || [a.event, a.src, a.dst, a.proto, a.desc, a.status, a.sev].join(" ").toLowerCase().includes(ql)));
+    const r = alerts.filter((a) =>
+      (category === "ALL" || alertCategory(a) === category)
+      && (!ql || [a.event, a.src, a.dst, a.proto, a.desc, a.status, a.sev].join(" ").toLowerCase().includes(ql))
+    );
     const m = sort.dir === "asc" ? 1 : -1;
     return [...r].sort((a, b) => {
       let x, y;
@@ -1024,10 +1043,16 @@ const AlertsPanel = memo(function AlertsPanel({ alerts, onView }) {
       }
       return (x > y ? 1 : x < y ? -1 : 0) * m;
     });
-  }, [alerts, q, sev, sort]);
+  }, [alerts, q, category, sort]);
   const toggle = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "event" || key === "status" ? "asc" : "desc" }));
   const arrow = (key) => (sort.key === key ? (sort.dir === "asc" ? " ▲" : " ▼") : "");
-  const counts = useMemo(() => { const c = { ALL: alerts.length }; SEV_LIST.forEach((s) => { c[s] = alerts.filter((a) => a.sev === s).length; }); return c; }, [alerts]);
+  const counts = useMemo(() => {
+    const c = { ALL: alerts.length };
+    ALERT_CATEGORIES.slice(1).forEach((item) => {
+      c[item] = alerts.filter((alert) => alertCategory(alert) === item).length;
+    });
+    return c;
+  }, [alerts]);
   return (
     <Panel id="sec-alerts" className="a-alerts" title="RECORDED ALERTS" delay={480}
       right={<span className="sim-tag">PERSISTED BACKEND EVENTS</span>}>
@@ -1037,10 +1062,19 @@ const AlertsPanel = memo(function AlertsPanel({ alerts, onView }) {
           <Ico n="search" size={16} />
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search events, devices, IPs…" aria-label="Search alerts" />
         </label>
-        <div className="chips" role="group" aria-label="Filter by severity">
-          {["ALL", ...SEV_LIST].map((s) => (
-            <button key={s} className={`chip${sev === s ? " on" : ""}`} style={s !== "ALL" ? { "--c": SEV[s].c } : undefined} onClick={() => setSev(s)} aria-pressed={sev === s}>
-              {s} {counts[s]}
+        <div className="chips alert-category-tabs" role="tablist" aria-label="Filter recorded alerts">
+          {ALERT_CATEGORIES.map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              className={`chip alert-category alert-category-${item.toLowerCase()}${category === item ? " on" : ""}`}
+              style={item !== "ALL" ? { "--alert-category": ALERT_CATEGORY_COLOURS[item] } : undefined}
+              onClick={() => setCategory(item)}
+              aria-selected={category === item}
+            >
+              <span>{item}</span>
+              <strong>{counts[item]}</strong>
             </button>
           ))}
         </div>
