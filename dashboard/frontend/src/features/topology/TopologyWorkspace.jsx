@@ -109,7 +109,7 @@ function mapEdges(links) {
   });
 }
 
-function PacketPduIcon({ size = 20 }) {
+function PacketEnvelopeIcon({ size = 20 }) {
   return (
     <svg
       width={size}
@@ -119,11 +119,11 @@ function PacketPduIcon({ size = 20 }) {
       aria-hidden="true"
       focusable="false"
     >
-      <rect x="3" y="5" width="12" height="14" rx="2" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1.2" />
-      <rect x="5.5" y="8" width="7" height="1.5" rx=".75" fill="#FFFFFF" />
-      <rect x="5.5" y="11" width="5" height="1.5" rx=".75" fill="#DBEAFE" />
-      <rect x="5.5" y="14" width="7" height="1.5" rx=".75" fill="#DBEAFE" />
-      <path d="M15 12h5m-2.5-2.5L20 12l-2.5 2.5" stroke="#22C55E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.5 5.5h19v13h-19z" rx="2" fill="#FFFFFF" stroke="#1D4ED8" strokeWidth="1.4" />
+      <path d="M3.2 6.2 12 13l8.8-6.8" fill="#DBEAFE" stroke="#1D4ED8" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="m3.2 17.8 6-5.8m11.6 5.8-6-5.8" stroke="#1D4ED8" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M-1 10.5h2.5m-2.5 3h2" stroke="#22C55E" strokeWidth="1.2" strokeLinecap="round" />
+      <path d="M22.5 10.5H25m-2.5 3H25" stroke="#22C55E" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -155,7 +155,13 @@ export default function TopologyWorkspace({ isAdmin }) {
   const [packetCount, setPacketCount] = useState("1");
   const [packetRunId, setPacketRunId] = useState("");
   const [packetResult, setPacketResult] = useState(null);
-  const [packetMarker, setPacketMarker] = useState(null);
+  const [packetMarkers, setPacketMarkers] = useState({});
+  const canvasPanelRef = useRef(null);
+  const packetAnimationFramesRef = useRef(new Map());
+  const packetAnimationPausedRef = useRef(false);
+  const packetAnimationResumeRef = useRef(new Map());
+  const seenPacketEventsRef = useRef(new Set());
+  const packetSequenceRef = useRef(0);
 
   const loadTopology = useCallback(async () => {
     const data = await requestJson("/api/topology");
@@ -259,7 +265,7 @@ export default function TopologyWorkspace({ isAdmin }) {
     setPacketSourceId("");
     setPacketDestinationId("");
     setPacketResult(null);
-    setPacketMarker(null);
+    setPacketMarkers({});
     setSelectedLinkId("");
     setNotice("Packet tool selected. Choose the source device.");
   };
@@ -268,7 +274,7 @@ export default function TopologyWorkspace({ isAdmin }) {
     setPacketToolState("idle");
     setPacketSourceId("");
     setPacketDestinationId("");
-    setPacketMarker(null);
+    setPacketMarkers({});
     setPacketResult(null);
   };
 
@@ -289,7 +295,7 @@ export default function TopologyWorkspace({ isAdmin }) {
     setPacketToolState("waiting-source");
     setPacketSourceId("");
     setPacketDestinationId("");
-    setPacketMarker(null);
+    setPacketMarkers({});
     setPacketResult(null);
   };
 
@@ -319,6 +325,26 @@ export default function TopologyWorkspace({ isAdmin }) {
       });
       setPacketRunId(data.simulation_id);
       setPacketToolState("running");
+      const sourceDevice = topology?.devices?.find((device) => device.device_id === packetSourceId);
+      if (sourceDevice) {
+        const index = (topology?.devices || []).findIndex((device) => device.device_id === packetSourceId);
+        const position = nodePosition(sourceDevice, index);
+        const screenPosition = flowRef.current?.flowToScreenPosition
+          ? flowRef.current.flowToScreenPosition({ x: position.x + 58, y: position.y + 28 })
+          : { x: position.x + 58, y: position.y + 28 };
+        const canvasRect = canvasPanelRef.current?.getBoundingClientRect();
+        const markers = Object.fromEntries(
+          (data.packets || []).map((packet) => [
+            packet.packet_id,
+            {
+              x: canvasRect ? screenPosition.x - canvasRect.left : screenPosition.x,
+              y: canvasRect ? screenPosition.y - canvasRect.top : screenPosition.y,
+              toDeviceId: packetSourceId,
+            },
+          ]),
+        );
+        setPacketMarkers(markers);
+      }
       setNotice(`Packet simulation ${data.simulation_id} started.`);
     } catch (startError) {
       setPacketToolState("failed");
@@ -340,18 +366,88 @@ export default function TopologyWorkspace({ isAdmin }) {
       if (!device) return null;
       const position = nodePosition(device, 0);
       if (flowRef.current?.flowToScreenPosition) {
-        return flowRef.current.flowToScreenPosition({
+        const screenPosition = flowRef.current.flowToScreenPosition({
           x: position.x + 58,
           y: position.y + 28,
         });
+        const canvasRect = canvasPanelRef.current?.getBoundingClientRect();
+        if (canvasRect) {
+          return {
+            x: screenPosition.x - canvasRect.left,
+            y: screenPosition.y - canvasRect.top,
+          };
+        }
+        return screenPosition;
       }
       return { x: position.x + 58, y: position.y + 28 };
     };
 
+    const setPacketPosition = (packetId, position, toDeviceId) => {
+      setPacketMarkers((current) => ({
+        ...current,
+        [packetId]: { ...position, toDeviceId },
+      }));
+    };
+
+    const animatePacket = (packetId, from, to, durationMs, toDeviceId) => {
+      const existingFrame = packetAnimationFramesRef.current.get(packetId);
+      if (existingFrame) window.cancelAnimationFrame(existingFrame);
+      const record = {
+        from,
+        to,
+        elapsed: 0,
+        duration: Math.max(180, durationMs || 650),
+        lastTimestamp: null,
+      };
+      packetAnimationResumeRef.current.set(packetId, record);
+
+      const step = (timestamp) => {
+        if (!packetAnimationResumeRef.current.has(packetId)) return;
+        const active = packetAnimationResumeRef.current.get(packetId);
+        if (active.lastTimestamp === null) active.lastTimestamp = timestamp;
+        if (!packetAnimationPausedRef.current) {
+          active.elapsed += timestamp - active.lastTimestamp;
+          active.lastTimestamp = timestamp;
+          const progress = Math.min(1, active.elapsed / active.duration);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          setPacketPosition(packetId, {
+            x: active.from.x + (active.to.x - active.from.x) * eased,
+            y: active.from.y + (active.to.y - active.from.y) * eased,
+          }, toDeviceId);
+          if (progress < 1) {
+            const frame = window.requestAnimationFrame(step);
+            packetAnimationFramesRef.current.set(packetId, frame);
+            return;
+          }
+          setPacketPosition(packetId, active.to, toDeviceId);
+          packetAnimationResumeRef.current.delete(packetId);
+          packetAnimationFramesRef.current.delete(packetId);
+          return;
+        }
+        active.lastTimestamp = timestamp;
+        const frame = window.requestAnimationFrame(step);
+        packetAnimationFramesRef.current.set(packetId, frame);
+      };
+      const frame = window.requestAnimationFrame(step);
+      packetAnimationFramesRef.current.set(packetId, frame);
+    };
+
     const ingestEvent = (event) => {
       if (event.simulation_id !== packetRunId) return;
+      const eventKey = `${event.packet_id || "run"}:${event.sequence || event.event_id || event.timestamp}`;
+      if (seenPacketEventsRef.current.has(eventKey)) return;
+      seenPacketEventsRef.current.add(eventKey);
+      if (typeof event.sequence === "number") {
+        packetSequenceRef.current = Math.max(packetSequenceRef.current, event.sequence);
+      }
+
+      const packetId = event.packet_id || "default";
       const position = positionForDevice(event.device_id);
-      if (position) setPacketMarker({ ...position, toDeviceId: event.device_id });
+      if (position && event.event_type === "PACKET_CREATED") {
+        setPacketPosition(packetId, position, event.device_id);
+      } else if (position && event.event_type === "HOP_ARRIVED") {
+        setPacketPosition(packetId, position, event.device_id);
+      }
 
       if (event.link_id) {
         setEdges((current) => current.map((edge) => (
@@ -368,11 +464,15 @@ export default function TopologyWorkspace({ isAdmin }) {
       if (event.event_type === "LINK_TRANSMISSION_STARTED") {
         const from = positionForDevice(event.details?.from_device_id);
         const to = positionForDevice(event.details?.to_device_id);
-        if (from) setPacketMarker({ ...from, toDeviceId: event.details?.to_device_id });
+        if (from) setPacketPosition(packetId, from, event.details?.from_device_id);
         if (from && to) {
-          window.setTimeout(() => {
-            setPacketMarker({ ...to, toDeviceId: event.details?.to_device_id });
-          }, 180);
+          animatePacket(
+            packetId,
+            from,
+            to,
+            event.details?.playback_delay_ms || 650,
+            event.details?.to_device_id,
+          );
         }
       }
 
@@ -403,19 +503,43 @@ export default function TopologyWorkspace({ isAdmin }) {
     realtimeSocket.on("simulation:event", ingestEvent);
     realtimeSocket.on("simulation:status", (status) => {
       if (status.simulation_id !== packetRunId) return;
-      if (status.status === "PAUSED") setPacketToolState("paused");
-      if (status.status === "RUNNING") setPacketToolState("running");
+      if (status.status === "PAUSED") {
+        packetAnimationPausedRef.current = true;
+        setPacketToolState("paused");
+      }
+      if (status.status === "RUNNING") {
+        packetAnimationPausedRef.current = false;
+        setPacketToolState("running");
+      }
       if (["COMPLETED", "FAILED", "CANCELLED"].includes(status.status)) {
+        packetAnimationPausedRef.current = false;
+        packetAnimationFramesRef.current.forEach((frame) => window.cancelAnimationFrame(frame));
+        packetAnimationFramesRef.current.clear();
+        packetAnimationResumeRef.current.clear();
         setPacketToolState((current) => current === "delivered" ? "delivered" : status.status === "CANCELLED" ? "cancelled" : "failed");
       }
     });
 
-    fetch(`/api/simulation/runs/${packetRunId}/events?after_sequence=0`, { credentials: "include" })
-      .then((response) => response.json())
-      .then((data) => (data.events || []).forEach(ingestEvent))
-      .catch((replayError) => setError(replayError.message));
+    const synchronizeEvents = () => {
+      fetch(
+        `/api/simulation/runs/${packetRunId}/events?after_sequence=${packetSequenceRef.current}&limit=250`,
+        { credentials: "include" },
+      )
+        .then((response) => {
+          if (!response.ok) throw new Error(`Event replay failed (${response.status}).`);
+          return response.json();
+        })
+        .then((data) => (data.events || []).forEach(ingestEvent))
+        .catch((replayError) => setError(replayError.message));
+    };
+    synchronizeEvents();
+    const poll = window.setInterval(synchronizeEvents, 1500);
 
     return () => {
+      window.clearInterval(poll);
+      packetAnimationFramesRef.current.forEach((frame) => window.cancelAnimationFrame(frame));
+      packetAnimationFramesRef.current.clear();
+      packetAnimationResumeRef.current.clear();
       realtimeSocket.emit("simulation:unsubscribe", { simulation_id: packetRunId });
       realtimeSocket.off("simulation:event", ingestEvent);
       realtimeSocket.off("simulation:status");
@@ -639,7 +763,7 @@ export default function TopologyWorkspace({ isAdmin }) {
               }}
               onClick={activatePacketTool}
             >
-              <span className="topology-packet-tool-icon"><PacketPduIcon size={22} /></span>
+              <span className="topology-packet-tool-icon"><PacketEnvelopeIcon size={22} /></span>
               Create Packet
             </button>
             <button
@@ -734,7 +858,7 @@ export default function TopologyWorkspace({ isAdmin }) {
           {!isAdmin && <p className="topology-help">Editing requires administrator access.</p>}
         </aside>
 
-        <article className="topology-canvas-panel" aria-label="Interactive network topology">
+        <article ref={canvasPanelRef} className="topology-canvas-panel" aria-label="Interactive network topology">
           {topology === null ? (
             <div className="topology-loading" role="status">Loading topology…</div>
           ) : (
@@ -795,15 +919,17 @@ export default function TopologyWorkspace({ isAdmin }) {
               <MiniMap pannable zoomable />
             </ReactFlow>
           )}
-          {packetMarker && (
+          {Object.entries(packetMarkers).map(([packetId, marker]) => (
             <div
+              key={packetId}
               className={`topology-packet-marker topology-packet-marker-${packetToolState}`}
-              style={{ left: packetMarker.x, top: packetMarker.y }}
-              aria-label={`Packet at ${packetMarker.toDeviceId || "network hop"}`}
+              style={{ left: marker.x, top: marker.y }}
+              aria-label={`Packet ${packetId.slice(0, 8)} at ${marker.toDeviceId || "network hop"}`}
             >
-              <PacketPduIcon size={24} />
+              <span className="topology-packet-trail" aria-hidden="true" />
+              <PacketEnvelopeIcon size={30} />
             </div>
-          )}
+          ))}
         </article>
 
         <aside className="topology-control-panel" aria-label="Topology properties">

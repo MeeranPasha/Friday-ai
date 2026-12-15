@@ -139,6 +139,11 @@ room, and moves the packet marker only from `simulation:event` data emitted by
 the backend engine. Link highlights and destination delivery use the same
 backend events and persisted packet status.
 
+The packet marker is a transparent envelope-style SVG inspired by Cisco
+Packet Tracer. It has motion effects, but its position and state are not
+time-based success predictions: movement begins at the backend-selected route
+and delivery is recorded only when the packet engine emits `PACKET_DELIVERED`.
+
 The first packet tool is intentionally limited to implemented ICMP
 simulations. UDP/TCP protocol workflows remain available in the existing
 Packet Simulation view; ARP, DNS, and DHCP are simplified educational protocol
