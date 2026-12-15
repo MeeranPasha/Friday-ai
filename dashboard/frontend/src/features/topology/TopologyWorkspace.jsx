@@ -156,6 +156,7 @@ export default function TopologyWorkspace({ isAdmin }) {
   const [packetRunId, setPacketRunId] = useState("");
   const [packetResult, setPacketResult] = useState(null);
   const [packetMarkers, setPacketMarkers] = useState({});
+  const [packetFailureLinkId, setPacketFailureLinkId] = useState("");
   const canvasPanelRef = useRef(null);
   const packetAnimationFramesRef = useRef(new Map());
   const packetAnimationPausedRef = useRef(false);
@@ -288,6 +289,34 @@ export default function TopologyWorkspace({ isAdmin }) {
       });
     } catch (controlError) {
       setError(controlError.message);
+    }
+  };
+
+  const setPacketTestLinkLoss = async (loss) => {
+    if (!packetFailureLinkId) {
+      setError("Select a link for the packet-loss test.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await requestJson(`/api/topology/links/${packetFailureLinkId}`, {
+        method: "PATCH",
+        headers: headers(csrfToken, true, topology?.version),
+        body: JSON.stringify({
+          packet_loss: loss,
+          administrative_state: "UP",
+          status: loss === 100 ? "DEGRADED" : "HEALTHY",
+        }),
+      });
+      await loadTopology();
+      setNotice(loss === 100
+        ? "Packet-loss failure enabled on the selected link. Run one packet to see FAILED."
+        : "Packet-loss failure restored. The selected link is operational.");
+    } catch (lossError) {
+      setError(lossError.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -959,6 +988,28 @@ export default function TopologyWorkspace({ isAdmin }) {
               <input id="topology-packet-size" type="number" min="1" max="65535" value={packetSize} onChange={(event) => setPacketSize(event.target.value)} disabled={busy || ["running", "pending"].includes(packetToolState)} />
               <label htmlFor="topology-packet-count">Packet count</label>
               <input id="topology-packet-count" type="number" min="1" max="20" value={packetCount} onChange={(event) => setPacketCount(event.target.value)} disabled={busy || ["running", "pending"].includes(packetToolState)} />
+              <label htmlFor="topology-failure-link">Failure test link</label>
+              <select
+                id="topology-failure-link"
+                value={packetFailureLinkId}
+                onChange={(event) => setPacketFailureLinkId(event.target.value)}
+                disabled={busy}
+              >
+                <option value="">Select a link</option>
+                {(topology?.links || []).map((link) => (
+                  <option key={link.id} value={link.id}>
+                    {link.source} → {link.target} · {link.packet_loss ?? 0}% loss
+                  </option>
+                ))}
+              </select>
+              <div className="topology-packet-actions">
+                <button type="button" className="danger-button" onClick={() => setPacketTestLinkLoss(100)} disabled={busy || !packetFailureLinkId}>
+                  Test 100% packet loss
+                </button>
+                <button type="button" onClick={() => setPacketTestLinkLoss(0)} disabled={busy || !packetFailureLinkId}>
+                  Restore packet loss
+                </button>
+              </div>
               {packetResult && (
                 <div className={`packet-tool-result packet-tool-result-${packetResult.status.toLowerCase()}`}>
                   <strong>{packetResult.status}</strong>
