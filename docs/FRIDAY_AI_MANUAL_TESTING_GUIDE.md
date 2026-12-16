@@ -265,9 +265,9 @@ The application default is `sqlite:///../instance/friday.db`; the backend comman
 **Test ID / feature:** V-01, manual incident.
 **Purpose:** Verify manual link/device failure and recovery handling.
 **Prerequisites:** QA topology with an alternate path.
-**Actions:** Use the failure control to fail one link or device. Open **RECOVERY** and initiate recovery/verification.
-**Expected result:** Failure is persisted as an incident; recovery succeeds only after connectivity probes are delivered.
-**Verify:** The same incident shows status and verification records; the failed component state remains truthful.
+**Actions:** Use the failure control to fail one link or device. Open **Recovery Management**. For a failed link, choose **Restore failed link**; for a route that has already failed over, choose **Verify recovery**. Resolve an incident only after reviewing the result and entering a note.
+**Expected result:** Link restoration returns the selected failed link to service and records verification; manual route verification succeeds only after connectivity probes are delivered. Incident resolution is a separate audited action.
+**Verify:** The same incident shows status and verification records; the failed component state and health report agree.
 **If it fails:** Restore the link/device after recording evidence and inspect the incident details.
 
 ## W. Alternate-route recovery

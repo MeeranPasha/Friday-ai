@@ -87,3 +87,9 @@ The first browser attempt encountered a pre-existing service on the default loca
 ## Commit and push
 
 The reviewed changes were committed with subject `test: complete FRIDAY AI QA and fix ML schema` and pushed to `origin/main` as a fast-forward from the verified base. After push, `refs/heads/main` and local `HEAD` matched at `d81d61b48c026cdf86465a24ad0c5005b8809453`; the QA worktree was clean. This report update is included in a follow-up documentation commit on the same fast-forwarded branch.
+
+## Recovery Management UI follow-up
+
+The Recovery Management page now exposes automatic recovery monitoring/status, an administrator control for automatic incident closure after successful verification, and manual incident actions to restore a failed link, verify recovery, or resolve the incident with a note. Link restoration now also returns an administratively shut-down link to `UP` before refreshing the network engine. The manual testing guide's recovery section reflects these controls.
+
+Follow-up verification: frontend suite **12 passed** across 3 files; production build **passed** (102 modules); focused backend restoration tests **2 passed**, including the administrative-state regression. The full backend suite was not rerun for this UI follow-up; the earlier 101-test full-suite result remains from the preceding QA commit.

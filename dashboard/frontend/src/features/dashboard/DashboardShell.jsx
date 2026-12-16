@@ -267,6 +267,41 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  async function restoreIncidentLink(incidentId) {
+    const incident = incidents.find((item) => item.id === incidentId);
+    const link = topology?.links?.find((item) => (
+      incident?.affected_component_id === `${item.source}-${item.target}`
+      || incident?.affected_component_id === `${item.target}-${item.source}`
+    ));
+    if (!link) {
+      setPageError("The failed link for this incident could not be found in the current topology.");
+      return;
+    }
+
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson(`/api/topology/links/${link.id}/restore`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      const recovered = result.restored_incidents?.find((item) => item.id === incidentId);
+      setNotice(recovered
+        ? `Link restored and incident ${incidentId} verified.`
+        : `Link ${link.source} → ${link.target} restored.`);
+      await refreshData();
+      if (activeSection === "recovery") {
+        const metrics = await requestJson("/api/recovery/metrics");
+        setRecoveryMetrics(metrics);
+      }
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function trainCICModel() {
     setBusy(true);
     setPageError("");
@@ -359,7 +394,21 @@ export default function DashboardShell({ role }) {
   ) : activeSection === "incidents" ? (
     <IncidentsView incidents={incidents} busy={busy} onAction={incidentAction} dataLoaded={Boolean(dashboard)} dataUnavailable={Boolean(pageError)} />
   ) : activeSection === "recovery" ? (
-    <RecoveryView incidents={incidents} metrics={recoveryMetrics} dataLoaded={Boolean(dashboard)} dataUnavailable={Boolean(pageError)} />
+    <RecoveryView
+      incidents={incidents}
+      metrics={recoveryMetrics}
+      topology={topology}
+      monitoring={monitoring}
+      isAdmin={isAdmin}
+      autoResolveEnabled={dashboard?.system?.auto_resolve_incidents}
+      busy={busy}
+      onMonitoringAction={monitoringAction}
+      onAutoResolveChange={updateAutoResolve}
+      onIncidentAction={incidentAction}
+      onRestoreLink={restoreIncidentLink}
+      dataLoaded={Boolean(dashboard)}
+      dataUnavailable={Boolean(pageError)}
+    />
   ) : activeSection === "reports" ? (
     <ReportsView />
   ) : activeSection === "settings" && isAdmin ? (
@@ -606,9 +655,85 @@ function IncidentsView({ incidents, busy, onAction, dataLoaded, dataUnavailable 
   );
 }
 
-function RecoveryView({ incidents, metrics, dataLoaded, dataUnavailable }) {
+function RecoveryView({
+  incidents,
+  metrics,
+  topology,
+  monitoring,
+  isAdmin,
+  autoResolveEnabled,
+  busy,
+  onMonitoringAction,
+  onAutoResolveChange,
+  onIncidentAction,
+  onRestoreLink,
+  dataLoaded,
+  dataUnavailable,
+}) {
+  const records = incidents.map((incident) => {
+    const link = topology?.links?.find((item) => (
+      incident.affected_component_id === `${item.source}-${item.target}`
+      || incident.affected_component_id === `${item.target}-${item.source}`
+    ));
+    const actions = [];
+    if (["RECOVERING", "RECOVERY_FAILED"].includes(incident.status)) {
+      actions.push({ label: "Verify recovery", action: "verify" });
+    }
+    if (["ALERT_GENERATED", "RECOVERY_FAILED", "FAILURE_CONFIRMED", "UNRESOLVED", "RECOVERY_VERIFIED", "ADMINISTRATOR_INVESTIGATION"].includes(incident.status)) {
+      actions.push({ label: "Resolve incident", action: "close" });
+    }
+    if (
+      isAdmin
+      && incident.affected_component_type === "LINK"
+      && link
+      && ["FAILURE_CONFIRMED", "RECOVERY_FAILED", "RECOVERING", "UNRESOLVED", "OFFLINE", "FAILED"].includes(link.status?.toUpperCase())
+    ) {
+      actions.unshift({ label: "Restore failed link", action: "restore-link" });
+    }
+    return {
+      id: incident.id,
+      title: `${incident.affected_component_id} · ${incident.status}`,
+      detail: `Detected ${formatMilliseconds(incident.detection_ms)} · Verified ${formatMilliseconds(incident.recovery_verification_ms)} · Total ${formatMilliseconds(incident.total_recovery_ms)}`,
+      description: incident.backup_route
+        ? `Alternate route: ${incident.backup_route.join(" → ")}`
+        : "No alternate route was recorded.",
+      actions,
+    };
+  });
+
   return (
     <section className="dashboard-page">
+      <article className="command-panel recovery-mode-panel">
+        <header><div><p>MONITORING AND FAILOVER</p><h2>Automatic recovery</h2></div></header>
+        <p>When monitoring is running, FRIDAY detects failures, activates an available alternate route, and verifies connectivity. Automatic incident closure is controlled separately below.</p>
+        <p role="status"><strong>Monitoring {monitoring?.running ? "is running" : "is stopped"}.</strong> {monitoring?.running ? "Automatic failure detection is active." : "Start monitoring to enable automatic failure detection."}</p>
+        <MonitoringControls
+          monitoring={monitoring}
+          busy={busy}
+          onAction={onMonitoringAction}
+          isAdmin={isAdmin}
+        />
+        {isAdmin && (
+          <div className="settings-toggle recovery-auto-resolve">
+            <div>
+              <strong>Automatically resolve verified incidents</strong>
+              <p>Incidents close automatically only after recovery verification succeeds.</p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={Boolean(autoResolveEnabled)}
+              disabled={busy}
+              onClick={() => onAutoResolveChange(!autoResolveEnabled)}
+            >
+              {autoResolveEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
+        )}
+      </article>
+      <article className="command-panel recovery-mode-panel">
+        <header><div><p>OPERATOR CONTROL</p><h2>Manual recovery</h2></div></header>
+        <p>Restore a failed link, verify recovery with ICMP, then resolve the incident with a note when appropriate. Link restoration is available to administrators.</p>
+      </article>
       <div className="metric-grid soc-grid">
         {[
           ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
@@ -620,15 +745,16 @@ function RecoveryView({ incidents, metrics, dataLoaded, dataUnavailable }) {
         ))}
       </div>
       <RecordPanel
-        title="Recovery timeline"
-        kicker="Measured from recorded incident events"
-        records={incidents.map((incident) => ({
-          id: incident.id,
-          title: `${incident.affected_component_id} · ${incident.status}`,
-          detail: `Detected ${formatMilliseconds(incident.detection_ms)} · Verified ${formatMilliseconds(incident.recovery_verification_ms)} · Total ${formatMilliseconds(incident.total_recovery_ms)}`,
-          description: incident.backup_route ? `Alternate route: ${incident.backup_route.join(" → ")}` : "No alternate route was recorded.",
-        }))}
-        empty="No recovery events have been recorded."
+        title="Recovery actions and timeline"
+        kicker="Verified recovery and incident controls"
+        records={records}
+        empty="No incidents are available for recovery. Inject a simulated failure to begin."
+        busy={busy}
+        onAction={(incidentId, action) => (
+          action === "restore-link"
+            ? onRestoreLink(incidentId)
+            : onIncidentAction(incidentId, action)
+        )}
         loading={!dataLoaded}
         unavailable={dataUnavailable}
       />

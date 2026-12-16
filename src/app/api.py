@@ -3242,6 +3242,7 @@ def restore_topology_link(link_id):
         return jsonify({"error": "Only a failed link can be restored"}), 409
 
     link.status = "HEALTHY"
+    link.administrative_state = "UP"
     db.session.flush()
     engine = _network_engine()
     engine.refresh()

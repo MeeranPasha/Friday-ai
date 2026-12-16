@@ -66,6 +66,19 @@ describe("FRIDAY dashboard implementation", () => {
     expect(tokens).toContain("--color-bg: #F5F7FB");
   });
 
+  it("exposes automatic and manual recovery controls in Recovery Management", () => {
+    const shell = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
+      "utf8",
+    );
+    expect(shell).toContain("<h2>Automatic recovery</h2>");
+    expect(shell).toContain("<h2>Manual recovery</h2>");
+    expect(shell).toContain("Automatically resolve verified incidents");
+    expect(shell).toContain("Verify recovery");
+    expect(shell).toContain("Restore failed link");
+    expect(shell).toContain("/api/topology/links/${link.id}/restore");
+  });
+
   it("uses backend events for live ICMP playback and simulation controls", () => {
     const simulation = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/PacketSimulationView.jsx"),
