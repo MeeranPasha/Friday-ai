@@ -86,4 +86,4 @@ The first browser attempt encountered a pre-existing service on the default loca
 
 ## Commit and push
 
-The reviewed changes were committed with subject `test: complete FRIDAY AI QA and fix ML schema`. `origin/main` was verified at the base commit immediately before the commit. The final push and remote hash verification are being completed as the last release step.
+The reviewed changes were committed with subject `test: complete FRIDAY AI QA and fix ML schema` and pushed to `origin/main` as a fast-forward from the verified base. After push, `refs/heads/main` and local `HEAD` matched at `d81d61b48c026cdf86465a24ad0c5005b8809453`; the QA worktree was clean. This report update is included in a follow-up documentation commit on the same fast-forwarded branch.
