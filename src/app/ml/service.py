@@ -127,7 +127,7 @@ def train(app, contamination=0.05, random_seed=42, observations=None, dataset=No
         training_features = features
 
     pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
+        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
         ("scaler", StandardScaler()),
         ("detector", IsolationForest(
             n_estimators=200,

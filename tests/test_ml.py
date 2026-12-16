@@ -253,3 +253,29 @@ def test_unknown_training_labels_are_rejected():
     mapped, unknown = map_binary_labels(["BENIGN", "UnknownLabel"])
     assert mapped == [1, -1]
     assert unknown is True
+
+
+def test_training_preserves_all_missing_feature_in_model_schema(app):
+    import pandas as pd
+
+    from src.app.ml.preprocessing import FEATURE_NAMES
+    from src.app.ml.service import load_model, train
+
+    row_count = 120
+    features = pd.DataFrame({
+        name: [float(index + feature_index) for index in range(row_count)]
+        for feature_index, name in enumerate(FEATURE_NAMES)
+    })
+    features["source_port"] = [None] * row_count
+    labels = ["BENIGN"] * 60 + ["DoS"] * 60
+
+    train(
+        app,
+        random_seed=42,
+        dataset=(features, labels, {"dataset_name": "all-empty-feature regression"}),
+    )
+    pipeline, _ = load_model(app)
+
+    transformed = pipeline.named_steps["imputer"].transform(features)
+    assert transformed.shape[1] == len(FEATURE_NAMES)
+    assert pipeline.predict(features).shape == (row_count,)
