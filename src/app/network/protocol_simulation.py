@@ -4,7 +4,7 @@ import secrets
 from sqlalchemy import select
 
 from ..extensions import db
-from ..models import NetworkDevice, SystemSetting, utcnow
+from ..models import NetworkDevice, NetworkLink, SystemSetting, utcnow
 from .packet_simulation import validate_packet_endpoints
 
 
@@ -54,6 +54,110 @@ def run_protocol(engine, payload):
             "details": details or {},
             "occurred_at": utcnow().isoformat(),
         })
+
+    endpoint_problem = next(
+        (
+            device
+            for device in (source, destination)
+            if device.status in {"OFFLINE", "FAILED", "FAILURE_CONFIRMED", "RECOVERY_FAILED", "UNRESOLVED"}
+        ),
+        None,
+    )
+    if endpoint_problem is not None:
+        event(
+            "PACKET_FAILED",
+            "FAILED",
+            f"Endpoint device {endpoint_problem.name} is unavailable.",
+            {"drop_reason": "DEVICE_UNAVAILABLE"},
+            endpoint_problem.device_id,
+        )
+        return {
+            "protocol": protocol,
+            "status": "FAILED",
+            "source_ip": source_ip,
+            "destination_ip": destination_ip,
+            "forwarding_path": path,
+            "drop_reason": "DEVICE_UNAVAILABLE",
+            "events": events,
+        }
+
+    if not route["available"]:
+        event(
+            "PACKET_FAILED",
+            "FAILED",
+            route["decision"].get("reason", "No available route exists."),
+            {"drop_reason": "NO_ROUTE", "routing_decision": route["decision"]},
+            source_id,
+        )
+        return {
+            "protocol": protocol,
+            "status": "FAILED",
+            "source_ip": source_ip,
+            "destination_ip": destination_ip,
+            "forwarding_path": path,
+            "drop_reason": "NO_ROUTE",
+            "events": events,
+        }
+
+    for source_device_id, target_device_id in zip(path, path[1:]):
+        links = db.session.scalars(
+            select(NetworkLink).where(
+                ((NetworkLink.source_id == source_device_id) & (NetworkLink.target_id == target_device_id))
+                | ((NetworkLink.source_id == target_device_id) & (NetworkLink.target_id == source_device_id))
+            )
+        ).all()
+        link = links[0] if links else None
+        if link is None:
+            event(
+                "PACKET_FAILED",
+                "FAILED",
+                f"Connection {source_device_id} to {target_device_id} is unavailable.",
+                {"drop_reason": "LINK_NOT_FOUND"},
+                source_device_id,
+            )
+            return {
+                "protocol": protocol,
+                "status": "FAILED",
+                "source_ip": source_ip,
+                "destination_ip": destination_ip,
+                "forwarding_path": path,
+                "drop_reason": "LINK_NOT_FOUND",
+                "events": events,
+            }
+        if link.status in {"OFFLINE", "FAILED", "FAILURE_CONFIRMED", "RECOVERY_FAILED", "UNRESOLVED"}:
+            event(
+                "PACKET_FAILED",
+                "FAILED",
+                f"Connection {source_device_id} to {target_device_id} is unavailable.",
+                {"drop_reason": "LINK_UNAVAILABLE", "link_id": link.id},
+                source_device_id,
+            )
+            return {
+                "protocol": protocol,
+                "status": "FAILED",
+                "source_ip": source_ip,
+                "destination_ip": destination_ip,
+                "forwarding_path": path,
+                "drop_reason": "LINK_UNAVAILABLE",
+                "events": events,
+            }
+        if link.administrative_state != "UP" or float(link.packet_loss or 0) >= 100:
+            event(
+                "PACKET_FAILED",
+                "FAILED",
+                f"Connection {source_device_id} to {target_device_id} is down or dropping every packet.",
+                {"drop_reason": "LINK_NOT_UP", "link_id": link.id},
+                source_device_id,
+            )
+            return {
+                "protocol": protocol,
+                "status": "FAILED",
+                "source_ip": source_ip,
+                "destination_ip": destination_ip,
+                "forwarding_path": path,
+                "drop_reason": "LINK_NOT_UP",
+                "events": events,
+            }
 
     event("PACKET_CREATED", "CREATED", f"{protocol} simulation packet created.", {
         "protocol": protocol,

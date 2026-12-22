@@ -428,6 +428,28 @@ def test_imported_topology_uses_native_failure_pipeline(client):
     assert failure.json["incident"]["backup_route"]
 
 
+def test_five_demo_topologies_load_as_persisted_native_topologies(client):
+    headers = login_as(client, "admin")
+    demos = client.get("/api/topology/demos", headers=headers)
+    assert demos.status_code == 200
+    assert [demo["id"] for demo in demos.json["demos"]] == [
+        "basic-office",
+        "redundant",
+        "enterprise-office",
+        "college-campus",
+        "data-center",
+    ]
+
+    for demo_id in ("basic-office", "redundant", "enterprise-office", "college-campus", "data-center"):
+        loaded = client.post(f"/api/topology/demos/{demo_id}/load", headers=headers)
+        assert loaded.status_code == 200, loaded.json
+        topology = client.get("/api/topology", headers=headers)
+        assert topology.status_code == 200
+        assert topology.json["devices"]
+        assert topology.json["links"]
+        assert loaded.json["demo"]["id"] == demo_id
+
+
 def test_network_engine_is_initialized_from_seeded_topology(app):
     engine = app.extensions["friday_network_engine"]
     assert engine.graph().number_of_nodes() == 6

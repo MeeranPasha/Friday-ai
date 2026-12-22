@@ -157,6 +157,8 @@ export default function TopologyWorkspace({ isAdmin }) {
   const [packetResult, setPacketResult] = useState(null);
   const [packetMarkers, setPacketMarkers] = useState({});
   const [packetFailureLinkId, setPacketFailureLinkId] = useState("");
+  const [demoTopologies, setDemoTopologies] = useState([]);
+  const [selectedDemoId, setSelectedDemoId] = useState("");
   const canvasPanelRef = useRef(null);
   const packetAnimationFramesRef = useRef(new Map());
   const packetAnimationPausedRef = useRef(false);
@@ -177,9 +179,34 @@ export default function TopologyWorkspace({ isAdmin }) {
     return data;
   }, [isAdmin]);
 
+  const loadDemoTopology = async () => {
+    if (!selectedDemoId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const data = await requestJson(`/api/topology/demos/${selectedDemoId}/load`, {
+        method: "POST",
+        headers: headers(csrfToken),
+      });
+      await loadTopology();
+      setNotice(`Loaded ${data.demo.name}.`);
+    } catch (loadError) {
+      setError(loadError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     loadTopology().catch((loadError) => setError(loadError.message));
   }, [loadTopology]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    requestJson("/api/topology/demos")
+      .then((data) => setDemoTopologies(data.demos || []))
+      .catch((loadError) => setError(loadError.message));
+  }, [isAdmin]);
 
   const selectedDevice = useMemo(
     () => topology?.devices?.find((device) => device.device_id === selectedDeviceId) || null,
@@ -964,6 +991,29 @@ export default function TopologyWorkspace({ isAdmin }) {
         </article>
 
         <aside className="topology-control-panel" aria-label="Topology properties">
+          {isAdmin && (
+            <section className="topology-control-section" aria-label="Demo networks">
+              <h3>Demo networks</h3>
+              <label htmlFor="topology-demo">Load a functional demonstration</label>
+              <select
+                id="topology-demo"
+                value={selectedDemoId}
+                onChange={(event) => setSelectedDemoId(event.target.value)}
+                disabled={busy}
+              >
+                <option value="">Select a demo</option>
+                {demoTopologies.map((demo) => (
+                  <option key={demo.id} value={demo.id}>{demo.name}</option>
+                ))}
+              </select>
+              {selectedDemoId && (
+                <p>{demoTopologies.find((demo) => demo.id === selectedDemoId)?.description}</p>
+              )}
+              <button type="button" onClick={loadDemoTopology} disabled={busy || !selectedDemoId}>
+                Load demo topology
+              </button>
+            </section>
+          )}
           {packetToolState !== "idle" ? (
             <section className="topology-control-section packet-tool-panel" aria-live="polite">
               <h3>Packet tool</h3>

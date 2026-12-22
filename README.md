@@ -165,6 +165,15 @@ topology after validation. The importer accepts `devices`/`nodes` and
 addresses, endpoint references, and supported link properties, and returns
 warnings for disconnected or unobserved components.
 
+Five persisted demonstration topologies are available in the topology editor:
+`Basic Office Network`, `Redundant Network`, `Enterprise Office Network`,
+`College Campus Network`, and `Advanced Data Center Network`. Administrators
+can list them with `GET /api/topology/demos` and load one with
+`POST /api/topology/demos/<demo-id>/load`. Loading replaces the current
+topology data but does not create or alter packet history or incident records.
+The Redundant Network includes a primary router path and a backup router path
+for controlled link-failure and recovery verification exercises.
+
 NetworkX graph changes represent FRIDAY's simulation state only. Failure
 injection, route selection, packet reachability simulation, and recovery
 verification do not configure physical network devices. ICMP simulation is a

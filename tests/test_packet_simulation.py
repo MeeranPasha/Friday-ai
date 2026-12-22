@@ -79,6 +79,62 @@ def test_arp_dns_dhcp_and_tcp_protocol_workflows(app, client):
             assert response.json["packet"]["events"]
 
 
+def test_protocol_simulation_reports_no_route_instead_of_success(app, client):
+    configure_endpoints(app)
+    with app.app_context():
+        destination = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        destination.status = "FAILED"
+        db.session.commit()
+
+    response = client.post(
+        "/api/simulation/protocol",
+        headers=login_headers(client),
+        json={
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "protocol": "UDP",
+            "destination_port": 53,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json["packet"]["status"] == "FAILED"
+    assert response.json["packet"]["drop_reason"] == "DEVICE_UNAVAILABLE"
+    assert "PACKET_FAILED" in [
+        event["event_type"] for event in response.json["packet"]["events"]
+    ]
+
+
+def test_protocol_simulation_reports_packet_loss_link_failure(app, client):
+    configure_endpoints(app)
+    with app.app_context():
+        link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "h1",
+                NetworkLink.target_id == "s1",
+            )
+        )
+        link.packet_loss = 100
+        db.session.commit()
+
+    response = client.post(
+        "/api/simulation/protocol",
+        headers=login_headers(client),
+        json={
+            "source_device_id": "h1",
+            "destination_device_id": "h2",
+            "protocol": "TCP",
+            "destination_port": 443,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json["packet"]["status"] == "FAILED"
+    assert response.json["packet"]["drop_reason"] == "LINK_NOT_UP"
+
+
 def test_reset_scenario_restores_failed_components_and_preserves_incidents(app, client):
     configure_endpoints(app)
     headers = login_headers(client)

@@ -1218,6 +1218,183 @@ def monitoring_check():
     return jsonify({"observations": observations}), 200
 
 
+DEMO_TOPOLOGIES = {
+    "basic-office": {
+        "name": "Basic Office Network",
+        "description": "Two hosts connected through a switch with a directly routed office subnet.",
+        "devices": [
+            {"device_id": "office-host-a", "name": "Office Host A", "device_type": "HOST", "ip_address": "192.168.10.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
+            {"device_id": "office-switch", "name": "Office Switch", "device_type": "SWITCH", "ip_address": "192.168.10.1/24"},
+            {"device_id": "office-host-b", "name": "Office Host B", "device_type": "HOST", "ip_address": "192.168.10.20/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
+        ],
+        "links": [
+            {"source": "office-host-a", "target": "office-switch"},
+            {"source": "office-switch", "target": "office-host-b"},
+        ],
+    },
+    "redundant": {
+        "name": "Redundant Network",
+        "description": "Primary and backup router paths for automatic link-failure recovery.",
+        "devices": [
+            {"device_id": "ha", "name": "Host A", "device_type": "HOST", "ip_address": "192.168.1.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.1.1"}}},
+            {"device_id": "sa", "name": "Switch A", "device_type": "SWITCH", "ip_address": "192.168.1.2/24"},
+            {"device_id": "ra", "name": "Router A", "device_type": "ROUTER", "ip_address": "192.168.1.1/24"},
+            {"device_id": "rb", "name": "Router B", "device_type": "ROUTER", "ip_address": "192.168.2.1/24"},
+            {"device_id": "rc", "name": "Router C", "device_type": "ROUTER", "ip_address": "10.0.0.2/30"},
+            {"device_id": "sb", "name": "Switch B", "device_type": "SWITCH", "ip_address": "192.168.2.2/24"},
+            {"device_id": "hb", "name": "Host B", "device_type": "HOST", "ip_address": "192.168.2.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.2.1"}}},
+        ],
+        "links": [
+            {"source": "ha", "target": "sa"},
+            {"source": "sa", "target": "ra"},
+            {"source": "ra", "target": "rb"},
+            {"source": "ra", "target": "rc"},
+            {"source": "rc", "target": "rb"},
+            {"source": "rb", "target": "sb"},
+            {"source": "sb", "target": "hb"},
+        ],
+    },
+    "enterprise-office": {
+        "name": "Enterprise Office Network",
+        "description": "Multi-switch enterprise LAN with core routing and a connected server.",
+        "devices": [
+            {"device_id": "ent-host-a", "name": "Engineering PC", "device_type": "HOST", "ip_address": "10.10.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.10.1"}}},
+            {"device_id": "ent-sw-eng", "name": "Engineering Switch", "device_type": "SWITCH", "ip_address": "10.10.10.2/24"},
+            {"device_id": "ent-host-b", "name": "Finance PC", "device_type": "HOST", "ip_address": "10.10.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.20.1"}}},
+            {"device_id": "ent-sw-fin", "name": "Finance Switch", "device_type": "SWITCH", "ip_address": "10.10.20.2/24"},
+            {"device_id": "ent-core", "name": "Enterprise Core", "device_type": "CORE_ROUTER", "ip_address": "10.10.0.1/16"},
+            {"device_id": "ent-server", "name": "Enterprise Server", "device_type": "SERVER", "ip_address": "10.10.30.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.30.1"}}},
+            {"device_id": "ent-sw-server", "name": "Server Switch", "device_type": "SWITCH", "ip_address": "10.10.30.2/24"},
+        ],
+        "links": [
+            {"source": "ent-host-a", "target": "ent-sw-eng"},
+            {"source": "ent-sw-eng", "target": "ent-core"},
+            {"source": "ent-host-b", "target": "ent-sw-fin"},
+            {"source": "ent-sw-fin", "target": "ent-core"},
+            {"source": "ent-core", "target": "ent-sw-server"},
+            {"source": "ent-sw-server", "target": "ent-server"},
+        ],
+    },
+    "college-campus": {
+        "name": "College Campus Network",
+        "description": "Campus departments, library, server, and distribution routing.",
+        "devices": [
+            {"device_id": "campus-host", "name": "Student PC", "device_type": "HOST", "ip_address": "172.16.10.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.10.1"}}},
+            {"device_id": "campus-lib", "name": "Library PC", "device_type": "HOST", "ip_address": "172.16.20.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.20.1"}}},
+            {"device_id": "campus-server", "name": "Campus Server", "device_type": "SERVER", "ip_address": "172.16.30.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.30.1"}}},
+            {"device_id": "campus-sw-a", "name": "Student Switch", "device_type": "SWITCH", "ip_address": "172.16.10.2/24"},
+            {"device_id": "campus-sw-b", "name": "Library Switch", "device_type": "SWITCH", "ip_address": "172.16.20.2/24"},
+            {"device_id": "campus-dist", "name": "Campus Distribution", "device_type": "L3_SWITCH", "ip_address": "172.16.30.1/24"},
+        ],
+        "links": [
+            {"source": "campus-host", "target": "campus-sw-a"},
+            {"source": "campus-sw-a", "target": "campus-dist"},
+            {"source": "campus-lib", "target": "campus-sw-b"},
+            {"source": "campus-sw-b", "target": "campus-dist"},
+            {"source": "campus-dist", "target": "campus-server"},
+        ],
+    },
+    "data-center": {
+        "name": "Advanced Data Center Network",
+        "description": "Redundant spine-leaf-style data-center topology with application and database servers.",
+        "devices": [
+            {"device_id": "dc-client", "name": "Data Center Client", "device_type": "HOST", "ip_address": "10.20.0.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.0.1"}}},
+            {"device_id": "dc-edge", "name": "Edge Router", "device_type": "EDGE_ROUTER", "ip_address": "10.20.0.1/24"},
+            {"device_id": "dc-spine-a", "name": "Spine A", "device_type": "CORE_SWITCH", "ip_address": "10.20.1.1/24"},
+            {"device_id": "dc-spine-b", "name": "Spine B", "device_type": "CORE_SWITCH", "ip_address": "10.20.2.1/24"},
+            {"device_id": "dc-app", "name": "Application Server", "device_type": "SERVER", "ip_address": "10.20.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.10.1"}}},
+            {"device_id": "dc-db", "name": "Database Server", "device_type": "SERVER", "ip_address": "10.20.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.20.1"}}},
+            {"device_id": "dc-leaf", "name": "Server Leaf", "device_type": "L3_SWITCH", "ip_address": "10.20.10.1/24"},
+        ],
+        "links": [
+            {"source": "dc-client", "target": "dc-edge"},
+            {"source": "dc-edge", "target": "dc-spine-a"},
+            {"source": "dc-edge", "target": "dc-spine-b"},
+            {"source": "dc-spine-a", "target": "dc-leaf"},
+            {"source": "dc-spine-b", "target": "dc-leaf"},
+            {"source": "dc-leaf", "target": "dc-app"},
+            {"source": "dc-leaf", "target": "dc-db"},
+        ],
+    },
+}
+
+
+@api_bp.get("/topology/demos")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def list_topology_demos():
+    return jsonify({
+        "demos": [
+            {"id": demo_id, "name": demo["name"], "description": demo["description"]}
+            for demo_id, demo in DEMO_TOPOLOGIES.items()
+        ]
+    }), 200
+
+
+@api_bp.post("/topology/demos/<demo_id>/load")
+@roles_required("ADMINISTRATOR")
+def load_topology_demo(demo_id):
+    from .network.topology_import import normalize_topology
+
+    demo = DEMO_TOPOLOGIES.get(demo_id)
+    if demo is None:
+        return jsonify({"error": "Demo topology not found"}), 404
+    topology = normalize_topology({"devices": demo["devices"], "links": demo["links"]})
+
+    db.session.execute(delete(NetworkLink))
+    db.session.execute(delete(NetworkDevice))
+    db.session.flush()
+    devices = [
+        NetworkDevice(
+            device_id=item["device_id"],
+            name=item["name"],
+            device_type=item["device_type"],
+            ip_address=item["ip_address"],
+            location=item["location"],
+            status=item["status"],
+            position_x=item["position_x"],
+            position_y=item["position_y"],
+            properties=item["properties"],
+        )
+        for item in topology["devices"]
+    ]
+    db.session.add_all(devices)
+    db.session.flush()
+    db.session.add_all([
+        NetworkLink(
+            source_id=item["source_id"],
+            target_id=item["target_id"],
+            weight=item["weight"],
+            status=item["status"],
+            connection_type=item["connection_type"],
+            source_interface=item["source_interface"],
+            target_interface=item["target_interface"],
+            bandwidth=item["bandwidth"],
+            queue_capacity=item["queue_capacity"],
+            latency_ms=item["latency_ms"],
+            packet_loss=item["packet_loss"],
+            administrative_state=item["administrative_state"],
+        )
+        for item in topology["links"]
+    ])
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="LOAD_DEMO_TOPOLOGY",
+        target_type="NETWORK_TOPOLOGY",
+        target_id=demo_id,
+        details=f"Loaded {demo['name']} with {len(devices)} devices and {len(topology['links'])} links",
+    ))
+    db.session.commit()
+    current_app.extensions["friday_active_route"] = None
+    _network_engine().refresh()
+    return jsonify({
+        "demo": {"id": demo_id, "name": demo["name"], "description": demo["description"]},
+        "topology": {
+            "devices": [device.to_dict() for device in devices],
+            "links": [link.to_dict() for link in db.session.scalars(select(NetworkLink)).all()],
+        },
+    }), 200
+
+
 @api_bp.post("/topology/import")
 @roles_required("ADMINISTRATOR")
 def import_topology():
@@ -1731,6 +1908,10 @@ def simulate_failure():
                 return jsonify({"error": "No failed link is available to restore"}), 409
             link.status = "HEALTHY"
             link.administrative_state = "UP"
+            link.packet_loss = 0
+            link.latency_ms = min(float(link.latency_ms or 10), 10)
+            link.queue_capacity = max(int(link.queue_capacity or 50), 50)
+            link.bandwidth = "1000Mbps"
             db.session.commit()
             _network_engine().refresh()
             current_app.extensions["friday_active_route"] = None
@@ -1909,16 +2090,30 @@ def simulate_failure():
     engine.refresh()
     recovery_started_ns = confirmed_ns
     route_calculation_started_ns = time.perf_counter_ns()
-    ranked_routes = (
-        engine.ranked_paths(*route_endpoints)
-        if route_endpoints
+    backup_route = None
+    if (
+        route_endpoints
         and all(engine.graph().has_node(node) for node in route_endpoints)
-        else []
-    )
-    ranked_routes = ranked_routes if isinstance(ranked_routes, list) else []
+    ):
+        destination_node = engine.graph().nodes.get(route_endpoints[1], {})
+        destination_ip = destination_node.get("ip_address")
+        if destination_ip:
+            import ipaddress
+            parsed = (
+                ipaddress.ip_interface(destination_ip).ip
+                if "/" in destination_ip
+                else ipaddress.ip_address(destination_ip)
+            )
+            actual_route = engine.route_to_destination(
+                route_endpoints[0],
+                route_endpoints[1],
+                str(parsed),
+            )
+            backup_route = actual_route["path"] if actual_route["available"] else None
+        if backup_route is None:
+            ranked_routes = engine.ranked_paths(*route_endpoints)
+            backup_route = ranked_routes[0]["path"] if ranked_routes else None
     backup_route_calculated_ns = time.perf_counter_ns()
-
-    backup_route = ranked_routes[0]["path"] if ranked_routes else None
     failover_activated_ns = None
     failover_activation_ms = None
     active_route = None
@@ -2237,14 +2432,23 @@ def verify_recovery(incident_id):
             except (LookupError, PacketConfigurationError) as error:
                 details = f"Verification packet could not be sent: {error}"
             else:
-                successful = result["status"] == "SUCCESS"
+                actual_path = result["forwarding_path"] or []
+                successful = (
+                    result["status"] == "SUCCESS"
+                    and actual_path == route
+                )
                 details = (
                     "ICMP verification packet delivered along "
                     f"{' -> '.join(result['forwarding_path'])}."
                     if successful
                     else (
-                        "ICMP verification packet failed: "
-                        f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                        "ICMP verification packet did not follow the active route: "
+                        f"{' -> '.join(actual_path)}."
+                        if result["status"] == "SUCCESS"
+                        else (
+                            "ICMP verification packet failed: "
+                            f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                        )
                     )
                 )
                 if verification_run is None:
@@ -3243,6 +3447,10 @@ def restore_topology_link(link_id):
 
     link.status = "HEALTHY"
     link.administrative_state = "UP"
+    link.packet_loss = 0
+    link.latency_ms = min(float(link.latency_ms or 10), 10)
+    link.queue_capacity = max(int(link.queue_capacity or 50), 50)
+    link.bandwidth = "1000Mbps"
     db.session.flush()
     engine = _network_engine()
     engine.refresh()
