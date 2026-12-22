@@ -85,6 +85,18 @@ def _topology_endpoints(engine):
     nodes = sorted(graph.nodes)
     if len(nodes) < 2:
         return None, None
+    endpoint_types = {
+        "HOST", "LAPTOP", "WORKSTATION", "SERVER", "FILE_SERVER",
+        "WEB_SERVER", "DNS_SERVER", "DHCP_SERVER", "DATABASE_SERVER",
+        "APPLICATION_SERVER", "IP_PHONE", "PRINTER", "CAMERA",
+    }
+    endpoint_candidates = sorted(
+        device_id
+        for device_id in nodes
+        if graph.nodes[device_id].get("type") in endpoint_types
+    )
+    if len(endpoint_candidates) >= 2:
+        return endpoint_candidates[0], endpoint_candidates[-1]
     endpoints = sorted(node for node in nodes if graph.degree(node) == 1)
     candidates = endpoints if len(endpoints) >= 2 else nodes
     return candidates[0], candidates[-1]
@@ -1221,15 +1233,18 @@ def monitoring_check():
 DEMO_TOPOLOGIES = {
     "basic-office": {
         "name": "Basic Office Network",
-        "description": "Two hosts connected through a switch with a directly routed office subnet.",
+        "description": "Two hosts with primary and backup office-switch paths.",
         "devices": [
             {"device_id": "office-host-a", "name": "Office Host A", "device_type": "HOST", "ip_address": "192.168.10.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
             {"device_id": "office-switch", "name": "Office Switch", "device_type": "SWITCH", "ip_address": "192.168.10.1/24"},
+            {"device_id": "office-switch-backup", "name": "Backup Office Switch", "device_type": "SWITCH", "ip_address": "192.168.10.2/24"},
             {"device_id": "office-host-b", "name": "Office Host B", "device_type": "HOST", "ip_address": "192.168.10.20/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
         ],
         "links": [
-            {"source": "office-host-a", "target": "office-switch"},
-            {"source": "office-switch", "target": "office-host-b"},
+            {"source": "office-host-a", "target": "office-switch", "weight": 1},
+            {"source": "office-switch", "target": "office-host-b", "weight": 1},
+            {"source": "office-host-a", "target": "office-switch-backup", "weight": 10},
+            {"source": "office-switch-backup", "target": "office-host-b", "weight": 10},
         ],
     },
     "redundant": {
@@ -1350,7 +1365,7 @@ def load_topology_demo(demo_id):
             device_type=item["device_type"],
             ip_address=item["ip_address"],
             location=item["location"],
-            status=item["status"],
+            status="HEALTHY",
             position_x=item["position_x"],
             position_y=item["position_y"],
             properties=item["properties"],
@@ -1364,7 +1379,7 @@ def load_topology_demo(demo_id):
             source_id=item["source_id"],
             target_id=item["target_id"],
             weight=item["weight"],
-            status=item["status"],
+            status="HEALTHY",
             connection_type=item["connection_type"],
             source_interface=item["source_interface"],
             target_interface=item["target_interface"],
@@ -1372,7 +1387,7 @@ def load_topology_demo(demo_id):
             queue_capacity=item["queue_capacity"],
             latency_ms=item["latency_ms"],
             packet_loss=item["packet_loss"],
-            administrative_state=item["administrative_state"],
+            administrative_state="UP",
         )
         for item in topology["links"]
     ])

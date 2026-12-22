@@ -450,6 +450,55 @@ def test_five_demo_topologies_load_as_persisted_native_topologies(client):
         assert loaded.json["demo"]["id"] == demo_id
 
 
+def test_basic_office_primary_link_failure_uses_backup_switch(app, client):
+    headers = login_as(client, "admin")
+    loaded = client.post("/api/topology/demos/basic-office/load", headers=headers)
+    assert loaded.status_code == 200, loaded.json
+
+    with app.app_context():
+        primary_link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "office-host-a",
+                NetworkLink.target_id == "office-switch",
+            )
+        )
+        assert primary_link is not None
+        primary_link_id = primary_link.id
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": primary_link_id},
+    )
+    assert failed.status_code == 201, failed.json
+    backup_route = failed.json["incident"]["backup_route"]
+    assert backup_route == [
+        "office-host-a",
+        "office-switch-backup",
+        "office-host-b",
+    ]
+    assert all(
+        set(pair) != {"office-host-a", "office-switch"}
+        for pair in zip(backup_route, backup_route[1:])
+    )
+
+    incident_id = failed.json["incident"]["id"]
+    verified = client.post(
+        f"/api/incidents/{incident_id}/verify",
+        headers=headers,
+    )
+    assert verified.status_code == 200, verified.json
+    assert verified.json["incident"]["status"] == "RECOVERY_VERIFIED", verified.json
+    assert all(item["successful"] for item in verified.json["verification"])
+    assert all(
+        packet["status"] == "SUCCESS"
+        for packet in client.get(
+            f"/api/simulation/runs/{verified.json['simulation_id']}",
+            headers=headers,
+        ).json["packets"]
+    )
+
+
 def test_network_engine_is_initialized_from_seeded_topology(app):
     engine = app.extensions["friday_network_engine"]
     assert engine.graph().number_of_nodes() == 6

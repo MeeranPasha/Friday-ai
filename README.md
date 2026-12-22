@@ -173,6 +173,9 @@ can list them with `GET /api/topology/demos` and load one with
 topology data but does not create or alter packet history or incident records.
 The Redundant Network includes a primary router path and a backup router path
 for controlled link-failure and recovery verification exercises.
+The Basic Office Network also includes a primary switch path and an independent
+backup switch path, so a primary office-link failure can activate the backup
+path and verify destination delivery.
 
 NetworkX graph changes represent FRIDAY's simulation state only. Failure
 injection, route selection, packet reachability simulation, and recovery
