@@ -450,6 +450,45 @@ def test_five_demo_topologies_load_as_persisted_native_topologies(client):
         assert loaded.json["demo"]["id"] == demo_id
 
 
+def test_all_demo_topologies_deliver_packets_end_to_end(client):
+    headers = login_as(client, "admin")
+    scenarios = [
+        ("basic-office", "office-host-a", "office-host-b"),
+        ("redundant", "ha", "hb"),
+        ("enterprise-office", "ent-host-a", "ent-server"),
+        ("college-campus", "campus-host", "campus-server"),
+        ("data-center", "dc-client", "dc-app"),
+    ]
+
+    for demo_id, source_id, destination_id in scenarios:
+        loaded = client.post(f"/api/topology/demos/{demo_id}/load", headers=headers)
+        assert loaded.status_code == 200, loaded.json
+        assert loaded.json["readiness"]["ready"], (
+            demo_id,
+            loaded.json["readiness"]["issues"],
+        )
+        packet = client.post(
+            "/api/simulation/packets",
+            headers=headers,
+            json={
+                "source_device_id": source_id,
+                "destination_device_id": destination_id,
+                "packet_count": 1,
+                "packet_size": 64,
+                "ttl": 64,
+            },
+        )
+        assert packet.status_code == 201, packet.json
+        result = packet.json["packets"][0]
+        assert result["status"] == "SUCCESS", (
+            demo_id,
+            result["forwarding_path"],
+            result["drop_reason"],
+        )
+        assert result["forwarding_path"][0] == source_id
+        assert result["forwarding_path"][-1] == destination_id
+
+
 def test_redundant_network_primary_route_and_backup_failover(app, client):
     headers = login_as(client, "admin")
     loaded = client.post("/api/topology/demos/redundant/load", headers=headers)

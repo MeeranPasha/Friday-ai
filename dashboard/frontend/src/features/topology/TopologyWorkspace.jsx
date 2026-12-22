@@ -189,7 +189,11 @@ export default function TopologyWorkspace({ isAdmin }) {
         headers: headers(csrfToken),
       });
       await loadTopology();
-      setNotice(`Loaded ${data.demo.name}.`);
+      setNotice(
+        data.readiness?.ready
+          ? `Loaded ${data.demo.name}. All endpoint routes are ready.`
+          : `Loaded ${data.demo.name}. Readiness issues: ${(data.readiness?.issues || []).join(" ")}`,
+      );
     } catch (loadError) {
       setError(loadError.message);
     } finally {

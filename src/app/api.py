@@ -124,6 +124,93 @@ def _topology_route(engine, ranked=False):
     return engine.ranked_paths(source, destination) if ranked else _route_between(engine, source, destination)
 
 
+def _topology_readiness(engine):
+    devices = db.session.scalars(select(NetworkDevice)).all()
+    links = db.session.scalars(select(NetworkLink)).all()
+    issues = []
+
+    if len(devices) < 2:
+        issues.append("Topology must contain at least two devices.")
+    if not links:
+        issues.append("Topology must contain at least one link.")
+
+    seen_addresses = {}
+    for device in devices:
+        if not device.ip_address:
+            if device.device_type not in {"SWITCH", "HUB", "BRIDGE", "ACCESS_POINT"}:
+                issues.append(f"{device.name} has no IP address.")
+            continue
+        try:
+            import ipaddress
+            address = ipaddress.ip_interface(device.ip_address).ip
+        except ValueError:
+            issues.append(f"{device.name} has an invalid IP address.")
+            continue
+        address_key = str(address)
+        if address_key in seen_addresses:
+            issues.append(
+                f"Duplicate IP address {address_key} is configured on "
+                f"{seen_addresses[address_key]} and {device.name}."
+            )
+        else:
+            seen_addresses[address_key] = device.name
+
+    for link in links:
+        if link.status in FAILED_COMPONENT_STATES or link.administrative_state in {"DOWN", "SHUTDOWN"}:
+            continue
+
+    engine.refresh()
+    graph = engine.graph()
+    if graph.number_of_nodes() >= 2:
+        try:
+            import networkx as nx
+            if not nx.is_connected(graph):
+                issues.append("Topology contains disconnected network segments.")
+        except Exception:
+            issues.append("Topology graph could not be evaluated.")
+
+    endpoint_types = {
+        "HOST", "LAPTOP", "WORKSTATION", "SERVER", "FILE_SERVER",
+        "WEB_SERVER", "DNS_SERVER", "DHCP_SERVER", "DATABASE_SERVER",
+        "APPLICATION_SERVER", "IP_PHONE", "PRINTER", "CAMERA",
+    }
+    endpoint_devices = [
+        device for device in devices
+        if device.device_type in endpoint_types and device.ip_address
+    ]
+    routes = []
+    for source_index, source in enumerate(endpoint_devices):
+        for destination in endpoint_devices[source_index + 1:]:
+            try:
+                import ipaddress
+                destination_ip = ipaddress.ip_interface(destination.ip_address).ip
+                route = engine.route_to_destination(
+                    source.device_id,
+                    destination.device_id,
+                    str(destination_ip),
+                )
+            except ValueError:
+                route = {"available": False, "path": []}
+            if route["available"]:
+                routes.append({
+                    "source": source.device_id,
+                    "destination": destination.device_id,
+                    "path": route["path"],
+                })
+            else:
+                issues.append(
+                    f"No validated route from {source.name} to {destination.name}."
+                )
+
+    return {
+        "ready": not issues,
+        "issues": issues,
+        "validated_routes": routes,
+        "device_count": len(devices),
+        "link_count": len(links),
+    }
+
+
 @api_bp.after_request
 def publish_state_change(response):
     if response.status_code < 200 or response.status_code >= 300:
@@ -1308,7 +1395,13 @@ DEMO_TOPOLOGIES = {
             {"device_id": "ent-sw-eng", "name": "Engineering Switch", "device_type": "SWITCH", "ip_address": "10.10.10.2/24"},
             {"device_id": "ent-host-b", "name": "Finance PC", "device_type": "HOST", "ip_address": "10.10.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.20.1"}}},
             {"device_id": "ent-sw-fin", "name": "Finance Switch", "device_type": "SWITCH", "ip_address": "10.10.20.2/24"},
-            {"device_id": "ent-core", "name": "Enterprise Core", "device_type": "CORE_ROUTER", "ip_address": "10.10.0.1/16"},
+            {"device_id": "ent-core", "name": "Enterprise Core", "device_type": "CORE_ROUTER", "ip_address": "10.10.10.1/24", "properties": {
+                "interfaces": [
+                    {"name": "Gi0-10", "ip_address": "10.10.10.1/24"},
+                    {"name": "Gi0-20", "ip_address": "10.10.20.1/24"},
+                    {"name": "Gi0-30", "ip_address": "10.10.30.1/24"},
+                ],
+            }},
             {"device_id": "ent-server", "name": "Enterprise Server", "device_type": "SERVER", "ip_address": "10.10.30.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.30.1"}}},
             {"device_id": "ent-sw-server", "name": "Server Switch", "device_type": "SWITCH", "ip_address": "10.10.30.2/24"},
         ],
@@ -1330,7 +1423,13 @@ DEMO_TOPOLOGIES = {
             {"device_id": "campus-server", "name": "Campus Server", "device_type": "SERVER", "ip_address": "172.16.30.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.30.1"}}},
             {"device_id": "campus-sw-a", "name": "Student Switch", "device_type": "SWITCH", "ip_address": "172.16.10.2/24"},
             {"device_id": "campus-sw-b", "name": "Library Switch", "device_type": "SWITCH", "ip_address": "172.16.20.2/24"},
-            {"device_id": "campus-dist", "name": "Campus Distribution", "device_type": "L3_SWITCH", "ip_address": "172.16.30.1/24"},
+            {"device_id": "campus-dist", "name": "Campus Distribution", "device_type": "L3_SWITCH", "ip_address": "172.16.10.1/24", "properties": {
+                "interfaces": [
+                    {"name": "Vlan10", "ip_address": "172.16.10.1/24"},
+                    {"name": "Vlan20", "ip_address": "172.16.20.1/24"},
+                    {"name": "Vlan30", "ip_address": "172.16.30.1/24"},
+                ],
+            }},
         ],
         "links": [
             {"source": "campus-host", "target": "campus-sw-a"},
@@ -1345,12 +1444,50 @@ DEMO_TOPOLOGIES = {
         "description": "Redundant spine-leaf-style data-center topology with application and database servers.",
         "devices": [
             {"device_id": "dc-client", "name": "Data Center Client", "device_type": "HOST", "ip_address": "10.20.0.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.0.1"}}},
-            {"device_id": "dc-edge", "name": "Edge Router", "device_type": "EDGE_ROUTER", "ip_address": "10.20.0.1/24"},
-            {"device_id": "dc-spine-a", "name": "Spine A", "device_type": "CORE_SWITCH", "ip_address": "10.20.1.1/24"},
-            {"device_id": "dc-spine-b", "name": "Spine B", "device_type": "CORE_SWITCH", "ip_address": "10.20.2.1/24"},
+            {"device_id": "dc-edge", "name": "Edge Router", "device_type": "EDGE_ROUTER", "ip_address": "10.20.0.1/24", "properties": {
+                "interfaces": [
+                    {"name": "Gi0-0", "ip_address": "10.20.0.1/24"},
+                    {"name": "Gi0-1", "ip_address": "10.20.1.1/24"},
+                    {"name": "Gi0-2", "ip_address": "10.20.2.1/24"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "10.20.10.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
+                    {"destination_cidr": "10.20.10.0/24", "next_hop_device_id": "dc-spine-b", "metric": 20},
+                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
+                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-spine-b", "metric": 20},
+                ],
+            }},
+            {"device_id": "dc-spine-a", "name": "Spine A", "device_type": "CORE_SWITCH", "ip_address": "10.20.1.2/24", "properties": {
+                "interfaces": [
+                    {"name": "Gi0-1", "ip_address": "10.20.1.2/24"},
+                    {"name": "Gi0-10", "ip_address": "10.20.10.2/24"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-edge", "metric": 10},
+                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-leaf", "metric": 10},
+                ],
+            }},
+            {"device_id": "dc-spine-b", "name": "Spine B", "device_type": "CORE_SWITCH", "ip_address": "10.20.2.2/24", "properties": {
+                "interfaces": [
+                    {"name": "Gi0-1", "ip_address": "10.20.2.2/24"},
+                    {"name": "Gi0-10", "ip_address": "10.20.10.3/24"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-edge", "metric": 10},
+                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-leaf", "metric": 10},
+                ],
+            }},
             {"device_id": "dc-app", "name": "Application Server", "device_type": "SERVER", "ip_address": "10.20.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.10.1"}}},
             {"device_id": "dc-db", "name": "Database Server", "device_type": "SERVER", "ip_address": "10.20.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.20.1"}}},
-            {"device_id": "dc-leaf", "name": "Server Leaf", "device_type": "L3_SWITCH", "ip_address": "10.20.10.1/24"},
+            {"device_id": "dc-leaf", "name": "Server Leaf", "device_type": "L3_SWITCH", "ip_address": "10.20.10.1/24", "properties": {
+                "interfaces": [
+                    {"name": "Vlan10", "ip_address": "10.20.10.1/24"},
+                    {"name": "Vlan20", "ip_address": "10.20.20.1/24"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
+                ],
+            }},
         ],
         "links": [
             {"source": "dc-client", "target": "dc-edge"},
@@ -1363,6 +1500,12 @@ DEMO_TOPOLOGIES = {
         ],
     },
 }
+
+
+@api_bp.get("/topology/readiness")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def topology_readiness():
+    return jsonify(_topology_readiness(_network_engine())), 200
 
 
 @api_bp.get("/topology/demos")
@@ -1432,12 +1575,14 @@ def load_topology_demo(demo_id):
     db.session.commit()
     current_app.extensions["friday_active_route"] = None
     _network_engine().refresh()
+    readiness = _topology_readiness(_network_engine())
     return jsonify({
         "demo": {"id": demo_id, "name": demo["name"], "description": demo["description"]},
         "topology": {
             "devices": [device.to_dict() for device in devices],
             "links": [link.to_dict() for link in db.session.scalars(select(NetworkLink)).all()],
         },
+        "readiness": readiness,
     }), 200
 
 

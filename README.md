@@ -171,6 +171,9 @@ Five persisted demonstration topologies are available in the topology editor:
 can list them with `GET /api/topology/demos` and load one with
 `POST /api/topology/demos/<demo-id>/load`. Loading replaces the current
 topology data but does not create or alter packet history or incident records.
+After loading or editing, `GET /api/topology/readiness` reports missing IP
+addresses, duplicate IPs, disconnected segments, and endpoint routes that the
+simulation cannot validate.
 The Redundant Network includes a primary router path and a backup router path
 for controlled link-failure and recovery verification exercises.
 The Basic Office Network also includes a primary switch path and an independent
