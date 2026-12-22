@@ -450,6 +450,84 @@ def test_five_demo_topologies_load_as_persisted_native_topologies(client):
         assert loaded.json["demo"]["id"] == demo_id
 
 
+def test_redundant_network_primary_route_and_backup_failover(app, client):
+    headers = login_as(client, "admin")
+    loaded = client.post("/api/topology/demos/redundant/load", headers=headers)
+    assert loaded.status_code == 200, loaded.json
+
+    normal = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "ha",
+            "destination_device_id": "hb",
+            "packet_count": 1,
+        },
+    )
+    assert normal.status_code == 201, normal.json
+    normal_packet = normal.json["packets"][0]
+    assert normal_packet["status"] == "SUCCESS"
+    assert normal_packet["forwarding_path"] == [
+        "ha", "sa", "ra", "rb", "sb", "hb",
+    ]
+
+    with app.app_context():
+        primary_link = db.session.scalar(
+            select(NetworkLink).where(
+                NetworkLink.source_id == "ra",
+                NetworkLink.target_id == "rb",
+            )
+        )
+        assert primary_link is not None
+        primary_link_id = primary_link.id
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={"component_type": "LINK", "link_id": primary_link_id},
+    )
+    assert failed.status_code == 201, failed.json
+    assert failed.json["incident"]["backup_route"] == [
+        "ha", "sa", "ra", "rc", "rb", "sb", "hb",
+    ]
+
+    with app.app_context():
+        service = app.extensions["friday_monitoring"]
+        service.failure_threshold = 1
+        app.config["RECOVERY_SUCCESS_THRESHOLD"] = 3
+        for _ in range(3):
+            service.check_once()
+        incident = db.session.scalar(
+            select(Incident).where(
+                Incident.affected_component_id == "ra-rb"
+            )
+        )
+        assert incident.status == "RECOVERY_VERIFIED"
+        verification_checks = db.session.scalars(
+            select(RecoveryVerification).where(
+                RecoveryVerification.incident_id == incident.id
+            )
+        ).all()
+        assert len(verification_checks) >= 3
+        assert all(check.successful for check in verification_checks)
+
+    backup = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "ha",
+            "destination_device_id": "hb",
+            "packet_count": 1,
+        },
+    )
+    assert backup.status_code == 201, backup.json
+    backup_packet = backup.json["packets"][0]
+    assert backup_packet["status"] == "SUCCESS"
+    assert backup_packet["forwarding_path"] == [
+        "ha", "sa", "ra", "rc", "rb", "sb", "hb",
+    ]
+
+
 def test_basic_office_primary_link_failure_uses_backup_switch(app, client):
     headers = login_as(client, "admin")
     loaded = client.post("/api/topology/demos/basic-office/load", headers=headers)
@@ -1077,6 +1155,15 @@ def test_monitoring_automatically_verifies_failover_and_resolves_failure_alert(a
         service = app.extensions["friday_monitoring"]
         service.failure_threshold = 1
         app.config["RECOVERY_SUCCESS_THRESHOLD"] = 2
+        h1 = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h1")
+        )
+        h2 = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "h2")
+        )
+        h1.ip_address = "192.0.2.1/24"
+        h2.ip_address = "192.0.2.2/24"
+        db.session.commit()
         link = db.session.scalar(
             select(NetworkLink).where(
                 NetworkLink.source_id == "s1",

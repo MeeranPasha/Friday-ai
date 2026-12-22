@@ -293,54 +293,59 @@ class NetworkEngine:
                     device_id=current,
                 )
 
-            selected = matching_routes[0][2]
-            next_hop = destination
-            if selected["type"] in ("STATIC", "DEFAULT"):
-                next_hop = selected.get("next_hop_device_id")
-                if next_hop is None and selected.get("next_hop_ip"):
-                    try:
-                        next_hop = self._device_for_ip(
-                            ipaddress.ip_address(selected["next_hop_ip"])
+            selected = None
+            segment = None
+            next_hop = None
+            unavailable_reason = None
+            for _, _, candidate in matching_routes:
+                selected = candidate
+                next_hop = destination
+                if selected["type"] in ("STATIC", "DEFAULT"):
+                    next_hop = selected.get("next_hop_device_id")
+                    if next_hop is None and selected.get("next_hop_ip"):
+                        try:
+                            next_hop = self._device_for_ip(
+                                ipaddress.ip_address(selected["next_hop_ip"])
+                            )
+                        except ValueError:
+                            next_hop = None
+                    if next_hop is None:
+                        unavailable_reason = (
+                            f"Next hop for route {selected['destination_cidr']} "
+                            f"is unresolved on {current}."
                         )
-                    except ValueError:
-                        next_hop = None
-                if next_hop is None:
-                    return self._routing_failure(
-                        path,
-                        decisions,
-                        f"Next hop for route {selected['destination_cidr']} is unresolved on {current}.",
-                        device_id=current,
-                        route=selected,
+                        continue
+
+                if next_hop == current:
+                    unavailable_reason = (
+                        f"Route on {current} points back to the same device."
                     )
+                    continue
 
-            if next_hop == current:
-                return self._routing_failure(
-                    path,
-                    decisions,
-                    f"Route on {current} points back to the same device.",
-                    device_id=current,
-                    route=selected,
+                candidate_segment = self._layer2_path(
+                    current,
+                    next_hop,
+                    router_nodes,
+                    allow_router_transit=selected["type"] == "CONNECTED",
                 )
+                if not candidate_segment["available"]:
+                    unavailable_reason = (
+                        f"Next hop {next_hop} is unreachable from {current}."
+                    )
+                    continue
+                if any(device_id in path[:-1] for device_id in candidate_segment["path"][1:]):
+                    unavailable_reason = (
+                        f"Routing loop detected while forwarding from {current}."
+                    )
+                    continue
+                segment = candidate_segment
+                break
 
-            segment = self._layer2_path(
-                current,
-                next_hop,
-                router_nodes,
-                allow_router_transit=selected["type"] == "CONNECTED",
-            )
-            if not segment["available"]:
+            if segment is None:
                 return self._routing_failure(
                     path,
                     decisions,
-                    f"Next hop {next_hop} is unreachable from {current}.",
-                    device_id=current,
-                    route=selected,
-                )
-            if any(device_id in path[:-1] for device_id in segment["path"][1:]):
-                return self._routing_failure(
-                    path,
-                    decisions,
-                    f"Routing loop detected while forwarding from {current}.",
+                    unavailable_reason or f"No usable route to {target_address} on {current}.",
                     device_id=current,
                     route=selected,
                 )

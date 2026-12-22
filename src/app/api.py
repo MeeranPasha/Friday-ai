@@ -1253,9 +1253,40 @@ DEMO_TOPOLOGIES = {
         "devices": [
             {"device_id": "ha", "name": "Host A", "device_type": "HOST", "ip_address": "192.168.1.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.1.1"}}},
             {"device_id": "sa", "name": "Switch A", "device_type": "SWITCH", "ip_address": "192.168.1.2/24"},
-            {"device_id": "ra", "name": "Router A", "device_type": "ROUTER", "ip_address": "192.168.1.1/24"},
-            {"device_id": "rb", "name": "Router B", "device_type": "ROUTER", "ip_address": "192.168.2.1/24"},
-            {"device_id": "rc", "name": "Router C", "device_type": "ROUTER", "ip_address": "10.0.0.2/30"},
+            {"device_id": "ra", "name": "Router A", "device_type": "ROUTER", "ip_address": "192.168.1.1/24", "properties": {
+                "interfaces": [
+                    {"name": "LAN", "ip_address": "192.168.1.1/24"},
+                    {"name": "Gi0-1", "ip_address": "10.0.12.1/30"},
+                    {"name": "Gi0-2", "ip_address": "10.0.13.1/30"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rb", "metric": 10},
+                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rc", "metric": 20},
+                    {"destination_cidr": "10.0.23.0/30", "next_hop_device_id": "rc", "metric": 20},
+                ],
+            }},
+            {"device_id": "rb", "name": "Router B", "device_type": "ROUTER", "ip_address": "192.168.2.1/24", "properties": {
+                "interfaces": [
+                    {"name": "LAN", "ip_address": "192.168.2.1/24"},
+                    {"name": "Gi0-1", "ip_address": "10.0.12.2/30"},
+                    {"name": "Gi0-2", "ip_address": "10.0.23.2/30"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "ra", "metric": 10},
+                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "rc", "metric": 20},
+                    {"destination_cidr": "10.0.13.0/30", "next_hop_device_id": "rc", "metric": 20},
+                ],
+            }},
+            {"device_id": "rc", "name": "Router C", "device_type": "ROUTER", "ip_address": "10.0.13.2/30", "properties": {
+                "interfaces": [
+                    {"name": "Gi0-1", "ip_address": "10.0.13.2/30"},
+                    {"name": "Gi0-2", "ip_address": "10.0.23.1/30"},
+                ],
+                "static_routes": [
+                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "ra", "metric": 10},
+                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rb", "metric": 10},
+                ],
+            }},
             {"device_id": "sb", "name": "Switch B", "device_type": "SWITCH", "ip_address": "192.168.2.2/24"},
             {"device_id": "hb", "name": "Host B", "device_type": "HOST", "ip_address": "192.168.2.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.2.1"}}},
         ],

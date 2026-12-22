@@ -177,6 +177,19 @@ The Basic Office Network also includes a primary switch path and an independent
 backup switch path, so a primary office-link failure can activate the backup
 path and verify destination delivery.
 
+The Redundant Network uses:
+
+- Host A `192.168.1.10/24`
+- Router A LAN `192.168.1.1/24`
+- Router A → Router B point-to-point `10.0.12.0/30`
+- Router A → Router C point-to-point `10.0.13.0/30`
+- Router C → Router B point-to-point `10.0.23.0/30`
+- Router B LAN `192.168.2.1/24`
+- Host B `192.168.2.10/24`
+
+The primary route is `Host A -> Switch A -> Router A -> Router B -> Switch B -> Host B`.
+The backup route is `Host A -> Switch A -> Router A -> Router C -> Router B -> Switch B -> Host B`.
+
 NetworkX graph changes represent FRIDAY's simulation state only. Failure
 injection, route selection, packet reachability simulation, and recovery
 verification do not configure physical network devices. ICMP simulation is a

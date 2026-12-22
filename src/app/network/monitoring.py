@@ -243,13 +243,27 @@ class MonitoringService:
         )
         confirmed_ns = time.perf_counter_ns()
         route_started_ns = time.perf_counter_ns()
-        ranked_routes = (
-            engine.ranked_paths(*route_endpoints)
-            if route_endpoints
-            else []
-        )
+        backup_route = None
+        if route_endpoints:
+            destination_node = engine.graph().nodes.get(route_endpoints[-1], {})
+            destination_ip = destination_node.get("ip_address")
+            if destination_ip:
+                import ipaddress
+                parsed = (
+                    ipaddress.ip_interface(destination_ip).ip
+                    if "/" in destination_ip
+                    else ipaddress.ip_address(destination_ip)
+                )
+                actual_route = engine.route_to_destination(
+                    route_endpoints[0],
+                    route_endpoints[-1],
+                    str(parsed),
+                )
+                backup_route = actual_route["path"] if actual_route["available"] else None
+        if backup_route is None and route_endpoints:
+            ranked_routes = engine.ranked_paths(*route_endpoints)
+            backup_route = ranked_routes[0]["path"] if ranked_routes else None
         route_calculated_ns = time.perf_counter_ns()
-        backup_route = ranked_routes[0]["path"] if ranked_routes else None
         active_route = backup_route
         activation_started_ns = time.perf_counter_ns() if backup_route else None
         self.app.extensions["friday_active_route"] = active_route
@@ -369,40 +383,40 @@ class MonitoringService:
 
         for incident in recovering:
             route = incident.active_route or incident.backup_route
-            route_observed = bool(route and len(route) >= 2)
-            if route_observed:
-                route_devices = db.session.scalars(
-                    select(NetworkDevice).where(NetworkDevice.device_id.in_(route))
-                ).all()
-                route_observed = (
-                    len(route_devices) == len(route)
-                    and all(device.status not in {"UNOBSERVED", "UNKNOWN"} for device in route_devices)
-                )
-            if route_observed:
-                for index in range(len(route) - 1):
-                    route_link = db.session.scalar(
-                        select(NetworkLink).where(
-                            or_(
-                                (NetworkLink.source_id == route[index])
-                                & (NetworkLink.target_id == route[index + 1]),
-                                (NetworkLink.source_id == route[index + 1])
-                                & (NetworkLink.target_id == route[index]),
-                            )
+            successful = False
+            verification_details = "Active route is unavailable; no verification packet was sent."
+            if route and len(route) >= 2:
+                from .packet_simulation import PacketConfigurationError, simulate_packet
+
+                try:
+                    packet_id = f"recovery-{incident.id}-{time.time_ns()}"
+                    result = simulate_packet(
+                        engine=engine,
+                        simulation_id=f"recovery-verification-{incident.id}",
+                        packet_id=packet_id,
+                        source_device_id=route[0],
+                        destination_device_id=route[-1],
+                        packet_size=64,
+                        ttl=64,
+                        random_seed=incident.id,
+                    )
+                except (LookupError, PacketConfigurationError) as error:
+                    verification_details = f"Verification packet could not be sent: {error}"
+                else:
+                    actual_path = result["forwarding_path"] or []
+                    successful = (
+                        result["status"] == "SUCCESS"
+                        and actual_path == route
+                    )
+                    verification_details = (
+                        f"ICMP verification packet delivered along {' -> '.join(actual_path)}."
+                        if successful
+                        else (
+                            f"ICMP verification packet did not use the active route: {' -> '.join(actual_path)}."
+                            if result["status"] == "SUCCESS"
+                            else f"ICMP verification packet failed: {result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
                         )
                     )
-                    if route_link is None or route_link.status in {"UNOBSERVED", "UNKNOWN"}:
-                        route_observed = False
-                        break
-            successful = bool(
-                route_observed
-                and route
-                and len(route) >= 2
-                and all(graph.has_node(node) for node in route)
-                and all(
-                    graph.has_edge(route[index], route[index + 1])
-                    for index in range(len(route) - 1)
-                )
-            )
             incident.recovery_verification_started_ns = (
                 incident.recovery_verification_started_ns or time.perf_counter_ns()
             )
@@ -419,11 +433,7 @@ class MonitoringService:
                         or 0
                     ) + 1,
                     successful=successful,
-                    details=(
-                        "The automatically selected active route is operational."
-                        if successful
-                        else "The active route did not pass the monitoring connectivity check."
-                    ),
+                            details=verification_details,
                 )
             )
             if not successful:
