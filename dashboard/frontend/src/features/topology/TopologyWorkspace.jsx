@@ -424,7 +424,8 @@ export default function TopologyWorkspace({ isAdmin }) {
     const positionForDevice = (deviceId) => {
       const device = topology?.devices?.find((item) => item.device_id === deviceId);
       if (!device) return null;
-      const position = nodePosition(device, 0);
+      const flowNode = flowRef.current?.getNodes?.().find((node) => node.id === deviceId);
+      const position = flowNode?.positionAbsolute || flowNode?.position || nodePosition(device, 0);
       if (flowRef.current?.flowToScreenPosition) {
         const screenPosition = flowRef.current.flowToScreenPosition({
           x: position.x + 58,
