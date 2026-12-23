@@ -450,6 +450,14 @@ def test_five_demo_topologies_load_as_persisted_native_topologies(client):
         assert loaded.json["demo"]["id"] == demo_id
 
 
+def test_repeated_redundant_demo_load_succeeds(client):
+    headers = login_as(client, "admin")
+    for _ in range(2):
+        loaded = client.post("/api/topology/demos/redundant/load", headers=headers)
+        assert loaded.status_code == 200, loaded.json
+        assert loaded.json["readiness"]["ready"] is True
+
+
 def test_all_demo_topologies_deliver_packets_end_to_end(client):
     headers = login_as(client, "admin")
     scenarios = [

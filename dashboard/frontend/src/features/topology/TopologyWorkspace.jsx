@@ -8,6 +8,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import "../../styles/topology.css";
 import { useAuth } from "../../auth/AuthContext";
+import { positionAlongRenderedEdge } from "./renderedLinkGeometry";
 
 const DEVICE_LIBRARY = [
   ["ROUTER", "Router"],
@@ -450,29 +451,22 @@ export default function TopologyWorkspace({ isAdmin }) {
       }));
     };
 
-    const positionAlongLink = (edgeId, progress) => {
-      if (!edgeId || !canvasPanelRef.current) return null;
-      const escapedId = window.CSS?.escape ? window.CSS.escape(String(edgeId)) : String(edgeId).replace(/["\\]/g, "\\$&");
-      const edge = canvasPanelRef.current.querySelector(`[data-id="${escapedId}"]`);
-      const path = edge?.querySelector("path.react-flow__edge-path")
-        || edge?.querySelector("path")
-        || canvasPanelRef.current.querySelector(`[data-id="${escapedId}"] path`);
-      if (!path || typeof path.getTotalLength !== "function") return null;
-      const length = path.getTotalLength();
-      if (!length) return null;
-      const point = path.getPointAtLength(length * progress);
-      const matrix = path.getScreenCTM?.();
-      if (matrix && typeof DOMPoint !== "undefined") {
-        const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
-        const canvasRect = canvasPanelRef.current.getBoundingClientRect();
-        return { x: screen.x - canvasRect.left, y: screen.y - canvasRect.top };
-      }
-      return null;
-    };
-
     const animatePacket = (packetId, from, to, durationMs, toDeviceId, edgeId) => {
       const existingFrame = packetAnimationFramesRef.current.get(packetId);
       if (existingFrame) window.cancelAnimationFrame(existingFrame);
+      const initialLinkPosition = positionAlongRenderedEdge(
+        canvasPanelRef.current,
+        edgeId,
+        0,
+        from,
+        to,
+      );
+      if (!initialLinkPosition) {
+        setError(`Packet animation paused: exact rendered geometry for link ${edgeId} could not be resolved.`);
+        setPacketToolState("paused");
+        packetAnimationPausedRef.current = true;
+        return;
+      }
       const record = {
         from,
         to,
@@ -491,15 +485,22 @@ export default function TopologyWorkspace({ isAdmin }) {
           active.lastTimestamp = timestamp;
           const progress = Math.min(1, active.elapsed / active.duration);
           const eased = 1 - Math.pow(1 - progress, 3);
-          const linkPosition = positionAlongLink(edgeId, eased);
-          setPacketPosition(
-            packetId,
-            linkPosition || {
-              x: active.from.x + (active.to.x - active.from.x) * eased,
-              y: active.from.y + (active.to.y - active.from.y) * eased,
-            },
-            toDeviceId,
+          const linkPosition = positionAlongRenderedEdge(
+            canvasPanelRef.current,
+            edgeId,
+            eased,
+            active.from,
+            active.to,
           );
+          if (!linkPosition) {
+            packetAnimationFramesRef.current.delete(packetId);
+            packetAnimationResumeRef.current.delete(packetId);
+            setError(`Packet animation paused: exact rendered geometry for link ${edgeId} became unavailable.`);
+            setPacketToolState("paused");
+            packetAnimationPausedRef.current = true;
+            return;
+          }
+          setPacketPosition(packetId, linkPosition, toDeviceId);
           if (progress < 1) {
             const frame = window.requestAnimationFrame(step);
             packetAnimationFramesRef.current.set(packetId, frame);

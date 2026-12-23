@@ -40,6 +40,16 @@ def create_app(test_config=None):
         if database_url:
             app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 
+    database_uri = str(app.config.get("SQLALCHEMY_DATABASE_URI") or "")
+    if database_uri.startswith("sqlite:") and ":memory:" not in database_uri:
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+            **(app.config.get("SQLALCHEMY_ENGINE_OPTIONS") or {}),
+            "connect_args": {
+                "timeout": 30,
+                "check_same_thread": False,
+            },
+        }
+
     if not app.config.get("SECRET_KEY"):
         secret_path = os.path.join(app.instance_path, "friday.secret")
         os.makedirs(app.instance_path, exist_ok=True)
@@ -77,6 +87,8 @@ def create_app(test_config=None):
     with app.app_context():
         db.create_all()
         if db.engine.dialect.name == "sqlite":
+            db.session.execute(text("PRAGMA busy_timeout = 30000"))
+            db.session.execute(text("PRAGMA journal_mode = WAL"))
             columns = {row[1] for row in db.session.execute(text("PRAGMA table_info(network_devices)")).all()}
             device_alters = {
                 "position_x": "ALTER TABLE network_devices ADD COLUMN position_x FLOAT NOT NULL DEFAULT 0",

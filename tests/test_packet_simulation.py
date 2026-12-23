@@ -154,6 +154,14 @@ def test_reset_scenario_restores_failed_components_and_preserves_incidents(app, 
         assert db.session.scalar(select(Incident.id)) is not None
 
 
+def test_repeated_simulation_reset_succeeds(app, client):
+    headers = login_headers(client)
+    for _ in range(2):
+        reset = client.post("/api/simulation/reset", headers=headers)
+        assert reset.status_code == 200, reset.json
+        assert reset.json["reset"] is True
+
+
 def test_analytics_trends_include_real_packet_filters(app, client):
     configure_endpoints(app)
     headers = login_headers(client)

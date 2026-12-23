@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, MarkerType, ReactFlow } from "@xyflow/react";
 import { useAuth } from "../../auth/AuthContext";
+import { positionAlongRenderedEdge } from "../topology/renderedLinkGeometry";
 import "../../styles/packet-simulation.css";
 
 async function requestJson(url, options = {}) {
@@ -76,6 +77,8 @@ export default function PacketSimulationView({
   const pendingEventsRef = useRef(new Map());
   const activeSimulationIdRef = useRef(null);
   const refreshedSimulationRef = useRef(null);
+  const packetCanvasRef = useRef(null);
+  const packetFlowRef = useRef(null);
 
   const devices = topology?.devices || [];
   const routerDevices = devices.filter((device) => (
@@ -125,14 +128,6 @@ export default function PacketSimulationView({
     const markers = packets.flatMap((packet) => {
       const animation = packetAnimations[packet.packet_id];
       let position = packetPositions[packet.packet_id];
-      if (animation) {
-        const from = markerPosition(animation.fromDeviceId);
-        const to = markerPosition(animation.toDeviceId);
-        position = {
-          x: from.x + (to.x - from.x) * animation.progress,
-          y: from.y + (to.y - from.y) * animation.progress,
-        };
-      }
       if (!position) return [];
       return [{
         id: `packet:${packet.packet_id}`,
@@ -247,6 +242,7 @@ export default function PacketSimulationView({
         [event.packet_id]: {
           fromDeviceId: details.from_device_id,
           toDeviceId: details.to_device_id,
+          linkId: event.link_id,
           progress: 0,
           durationMs: Number(details.playback_delay_ms) || 500,
         },
@@ -424,6 +420,55 @@ export default function PacketSimulationView({
     animationFrame = window.requestAnimationFrame(animate);
     return () => window.cancelAnimationFrame(animationFrame);
   }, [run?.status, speed]);
+
+  useEffect(() => {
+    if (!packetCanvasRef.current || !packetFlowRef.current) return;
+    for (const [packetId, animation] of Object.entries(packetAnimations)) {
+      if (!animation.linkId) continue;
+      const from = markerPosition(animation.fromDeviceId);
+      const to = markerPosition(animation.toDeviceId);
+      const canvasRect = packetCanvasRef.current.getBoundingClientRect();
+      const fromScreen = packetFlowRef.current.flowToScreenPosition({
+        x: from.x,
+        y: from.y,
+      });
+      const toScreen = packetFlowRef.current.flowToScreenPosition({
+        x: to.x,
+        y: to.y,
+      });
+      const exact = positionAlongRenderedEdge(
+        packetCanvasRef.current,
+        animation.linkId,
+        animation.progress,
+        {
+          x: fromScreen.x - canvasRect.left,
+          y: fromScreen.y - canvasRect.top,
+        },
+        {
+          x: toScreen.x - canvasRect.left,
+          y: toScreen.y - canvasRect.top,
+        },
+      );
+      if (!exact) {
+        onError(`Packet ${packetId} paused: exact rendered geometry for link ${animation.linkId} could not be resolved.`);
+        setPacketAnimations((current) => {
+          const next = { ...current };
+          delete next[packetId];
+          return next;
+        });
+        continue;
+      }
+      const flowPosition = packetFlowRef.current.screenToFlowPosition({
+        x: canvasRect.left + exact.x,
+        y: canvasRect.top + exact.y,
+      });
+      setPacketPositions((current) => (
+        current[packetId]?.x === flowPosition.x && current[packetId]?.y === flowPosition.y
+          ? current
+          : { ...current, [packetId]: flowPosition }
+      ));
+    }
+  }, [packetAnimations, markerPosition, onError]);
 
   useEffect(() => {
     if (!devices.length) {
@@ -888,8 +933,9 @@ export default function PacketSimulationView({
         <article className="command-panel packet-flow-panel">
           <header><div><p>Engine-selected forwarding path</p><h3>Network route</h3></div></header>
           {nodes.length ? (
-            <div className="packet-flow-canvas" aria-label="Network path visualization">
+            <div ref={packetCanvasRef} className="packet-flow-canvas" aria-label="Network path visualization">
               <ReactFlow
+                onInit={(instance) => { packetFlowRef.current = instance; }}
                 nodes={nodes}
                 edges={edges}
                 fitView
