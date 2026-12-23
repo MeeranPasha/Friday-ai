@@ -43,6 +43,7 @@ export default function PacketSimulationView({
   topology,
   csrfToken,
   busy,
+  loadedTemplate,
   onRefresh,
   onError,
   onNotice,
@@ -483,6 +484,24 @@ export default function PacketSimulationView({
     setSourceId((current) => devices.some((device) => device.device_id === current) ? current : first.device_id);
     setDestinationId((current) => devices.some((device) => device.device_id === current) ? current : second?.device_id || "");
   }, [devices]);
+
+  useEffect(() => {
+    if (!loadedTemplate?.configuration) return;
+    const cfg = loadedTemplate.configuration;
+    if (cfg.source_device_id) setSourceId(cfg.source_device_id);
+    if (cfg.destination_device_id) setDestinationId(cfg.destination_device_id);
+    if (cfg.protocol) setProtocol(cfg.protocol);
+    if (cfg.packet_count) setPacketCount(String(cfg.packet_count));
+    if (cfg.packet_size) setPacketSize(String(cfg.packet_size));
+    if (cfg.ttl) setTtl(String(cfg.ttl));
+    if (cfg.playback_speed) setSpeed(Number(cfg.playback_speed));
+    if (loadedTemplate.simulation_type === "ROUTER_FAILURE_RECOVERY") {
+      setFailureScenario("ROUTER_FAILURE");
+      if (cfg.failure_target) setFailureDeviceId(cfg.failure_target);
+    } else if (loadedTemplate.simulation_type === "LINK_FAILURE_RECOVERY") {
+      setFailureScenario("LINK_FAILURE");
+    }
+  }, [loadedTemplate]);
 
   async function startSimulation(requestData) {
     setRunning(true);

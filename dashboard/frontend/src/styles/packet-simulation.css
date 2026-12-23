@@ -495,3 +495,96 @@
     flex: 1;
   }
 }
+
+/* Dark JARVIS SaaS overrides for Packet Simulation Workspace */
+.fr-app .packet-simulation-workspace {
+  color: var(--text-primary);
+}
+.fr-app .packet-simulation-header,
+.fr-app .packet-simulation-form,
+.fr-app .packet-simulation-canvas,
+.fr-app .packet-simulation-inspector,
+.fr-app .packet-simulation-history {
+  background: var(--glass-bg);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-elevated);
+}
+.fr-app .packet-simulation-header h2,
+.fr-app .packet-inspection h4,
+.fr-app .packet-inspection dd,
+.fr-app .packet-event-timeline strong {
+  color: var(--text-primary);
+}
+.fr-app .packet-simulation-header p:last-child,
+.fr-app .packet-simulation-form label,
+.fr-app .packet-inspection dt,
+.fr-app .packet-event-timeline time,
+.fr-app .packet-event-timeline small {
+  color: var(--text-muted);
+}
+.fr-app .packet-simulation-form select,
+.fr-app .packet-simulation-form input {
+  background: var(--color-surface-input);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.fr-app .packet-protocol-badge {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: var(--border-accent);
+  color: var(--color-accent-primary);
+}
+.fr-app .packet-event-timeline li {
+  border-top-color: var(--border-subtle);
+}
+.fr-app .packet-status-success {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+.fr-app .packet-status-failed {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+.fr-app .packet-status-in_progress {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+.fr-app .packet-flow-canvas {
+  background: rgba(4, 8, 20, 0.9);
+  border-color: var(--border-subtle);
+}
+.fr-app .packet-flow-panel h3,
+.fr-app .packet-results-panel h3,
+.fr-app .packet-result-item {
+  color: var(--text-primary);
+}
+.fr-app .packet-route-summary {
+  background: rgba(34, 211, 238, 0.12);
+  border: 1px solid var(--border-accent);
+  color: var(--color-accent-primary);
+}
+.fr-app .packet-simulation-boundary,
+.fr-app .packet-empty-state,
+.fr-app .packet-result-item {
+  background: var(--color-surface-input);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+.fr-app .packet-result-item.selected {
+  background: rgba(34, 211, 238, 0.14);
+}
+.fr-app .packet-result-list {
+  border-color: var(--border-subtle);
+}
+.fr-app .packet-simulation-controls,
+.fr-app .packet-simulation-toolbar,
+.fr-app .packet-controls-bar {
+  background: var(--glass-bg);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.fr-app .packet-simulation-controls button,
+.fr-app .packet-simulation-toolbar button {
+  background: var(--color-surface-solid);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}

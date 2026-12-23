@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import TopologyWorkspace from "../topology/TopologyWorkspace";
-import PacketSimulationView from "./PacketSimulationView";
 import JarvisDashboard from "./JarvisDashboard";
 import "../../styles/dashboard.css";
+
+const Topology3DView = lazy(() => import("../topology/Topology3DView"));
+const TemplatesWorkspace = lazy(() => import("../templates/TemplatesWorkspace"));
+const PacketSimulationView = lazy(() => import("./PacketSimulationView"));
 
 async function requestJson(url, options) {
   const response = await fetch(url, {
@@ -54,6 +57,7 @@ export default function DashboardShell({ role }) {
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
+  const [loadedTemplate, setLoadedTemplate] = useState(null);
 
   const isAdmin = role === "ADMINISTRATOR";
   const basePath = isAdmin ? "/admin" : "/analyst";
@@ -61,6 +65,8 @@ export default function DashboardShell({ role }) {
   const pageTitle = {
     overview: isAdmin ? "Command Centre" : "SOC Overview",
     topology: "Network Topology",
+    topology3d: "3D Network Topology",
+    templates: "Running Templates",
     simulation: "Packet Simulation",
     monitoring: "Monitoring",
     alerts: "Alerts",
@@ -335,6 +341,8 @@ export default function DashboardShell({ role }) {
   const navItems = [
     { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
     { label: "Network Topology", path: "topology" },
+    { label: "3D Topology", path: "topology3d" },
+    { label: "Running Templates", path: "templates" },
     { label: "Packet Simulation", path: "simulation" },
     { label: "Monitoring", path: "monitoring" },
     { label: "Alerts", path: "alerts" },
@@ -348,15 +356,35 @@ export default function DashboardShell({ role }) {
   const navLink = (path) => `${basePath}${path ? `/${path}` : ""}`;
   const featureContent = activeSection === "topology" ? (
     <TopologyWorkspace isAdmin={isAdmin} />
+  ) : activeSection === "topology3d" ? (
+    <Suspense fallback={<WorkspaceLoading label="3D topology" />}>
+      <Topology3DView topology={topology} incidents={incidents} />
+    </Suspense>
+  ) : activeSection === "templates" ? (
+    <Suspense fallback={<WorkspaceLoading label="running templates" />}>
+      <TemplatesWorkspace
+        csrfToken={csrfToken}
+        onRefresh={refreshAfterSimulation}
+        onError={setPageError}
+        onNotice={setNotice}
+        onLoadTemplate={(tpl) => {
+          setLoadedTemplate(tpl);
+          navigate(`${basePath}/simulation`);
+        }}
+      />
+    </Suspense>
   ) : activeSection === "simulation" ? (
-    <PacketSimulationView
-      topology={topology}
-      csrfToken={csrfToken}
-      busy={busy}
-      onRefresh={refreshAfterSimulation}
-      onError={setPageError}
-      onNotice={setNotice}
-    />
+    <Suspense fallback={<WorkspaceLoading label="packet simulation" />}>
+      <PacketSimulationView
+        topology={topology}
+        csrfToken={csrfToken}
+        busy={busy}
+        loadedTemplate={loadedTemplate}
+        onRefresh={refreshAfterSimulation}
+        onError={setPageError}
+        onNotice={setNotice}
+      />
+    </Suspense>
   ) : activeSection === "analytics" ? (
     <AnalyticsView
       analytics={analytics}
@@ -447,6 +475,15 @@ export default function DashboardShell({ role }) {
       onMonitoringAction={monitoringAction}
       onAlertAction={alertAction}
     />
+  );
+}
+
+function WorkspaceLoading({ label }) {
+  return (
+    <section className="workspace-loading" role="status" aria-live="polite">
+      <span className="workspace-loading__indicator" aria-hidden="true" />
+      <p>Loading {label}...</p>
+    </section>
   );
 }
 

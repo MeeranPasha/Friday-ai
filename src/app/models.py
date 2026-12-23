@@ -669,3 +669,94 @@ class DecisionRecord(db.Model):
             "decision_outcome": self.decision_outcome,
             "decided_at": self.decided_at.isoformat(),
         }
+
+
+class SimulationTemplate(db.Model):
+    __tablename__ = "simulation_templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    template_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    category: Mapped[str] = mapped_column(String(64), default="General", nullable=False)
+    topology_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    simulation_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    configuration: Mapped[dict] = mapped_column(db.JSON, default=dict, nullable=False)
+    is_builtin: Mapped[bool] = mapped_column(default=False, nullable=False)
+    owner_id: Mapped[int | None] = mapped_column(db.ForeignKey("users.id"), nullable=True)
+    version: Mapped[int] = mapped_column(default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow, nullable=False)
+    owner = db.relationship("User", foreign_keys=[owner_id])
+    runs = db.relationship(
+        "TemplateRun",
+        back_populates="template",
+        cascade="all, delete-orphan",
+        order_by="TemplateRun.started_at.desc()",
+    )
+
+    def to_dict(self, last_run=None, device_count=None):
+        config = self.configuration or {}
+        return {
+            "id": self.id,
+            "template_id": self.template_id,
+            "name": self.name,
+            "description": self.description,
+            "category": self.category,
+            "topology_ref": self.topology_ref,
+            "simulation_type": self.simulation_type,
+            "configuration": config,
+            "protocol": config.get("protocol", "ICMP"),
+            "is_builtin": self.is_builtin,
+            "owner": self.owner.username if self.owner else "FRIDAY System",
+            "owner_id": self.owner_id,
+            "version": self.version,
+            "device_count": device_count,
+            "last_run": last_run.to_dict() if last_run else None,
+            "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+        }
+
+
+class TemplateRun(db.Model):
+    __tablename__ = "template_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    template_id: Mapped[int] = mapped_column(
+        db.ForeignKey("simulation_templates.id"),
+        nullable=False,
+        index=True,
+    )
+    simulation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    owner_id: Mapped[int] = mapped_column(db.ForeignKey("users.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="QUEUED", nullable=False)
+    packets_generated: Mapped[int] = mapped_column(default=0, nullable=False)
+    packets_delivered: Mapped[int] = mapped_column(default=0, nullable=False)
+    packets_dropped: Mapped[int] = mapped_column(default=0, nullable=False)
+    failure_events: Mapped[list] = mapped_column(db.JSON, default=list, nullable=False)
+    recovery_result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verification_result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(default=utcnow, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    template = db.relationship("SimulationTemplate", back_populates="runs")
+    owner = db.relationship("User", foreign_keys=[owner_id])
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "template_id": self.template.template_id if self.template else None,
+            "template_name": self.template.name if self.template else None,
+            "simulation_id": self.simulation_id,
+            "owner": self.owner.username if self.owner else None,
+            "status": self.status,
+            "packets_generated": self.packets_generated,
+            "packets_delivered": self.packets_delivered,
+            "packets_dropped": self.packets_dropped,
+            "failure_events": self.failure_events or [],
+            "recovery_result": self.recovery_result,
+            "verification_result": self.verification_result,
+            "error": self.error,
+            "started_at": self.started_at.isoformat(),
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }

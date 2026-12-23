@@ -4318,3 +4318,8 @@ def analyst_dashboard():
             "recovery_history": [],
         }
     )
+
+
+from .templates_service import register_template_routes
+
+register_template_routes(api_bp, roles_required)

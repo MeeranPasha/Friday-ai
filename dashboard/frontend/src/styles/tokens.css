@@ -1,29 +1,88 @@
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  --color-bg: #F5F7FB;
-  --color-bg-elevated: #FFFFFF;
-  --color-panel: #FFFFFF;
-  --color-cyan: #2563EB;
-  --color-blue: #2563EB;
-  --color-violet: #7C3AED;
-  --color-teal: #0F766E;
-  --color-green: #16A34A;
-  --color-red: #DC2626;
-  --color-amber: #D97706;
-  --color-text: #172B4D;
-  --color-text-muted: #64748B;
-  --color-border: #E2E8F0;
-  --shadow-glow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.04);
+  /* Core Backgrounds & Surfaces */
+  --color-bg-primary: #040814;
+  --color-bg-secondary: #080f24;
+  --color-surface: rgba(11, 20, 42, 0.78);
+  --color-surface-solid: #0b142a;
+  --color-surface-elevated: rgba(16, 28, 58, 0.92);
+  --color-surface-hover: rgba(24, 42, 82, 0.72);
+  --color-surface-input: rgba(6, 12, 28, 0.85);
 
+  /* Accents & Semantic Colors */
+  --color-accent-primary: #22d3ee;
+  --color-accent-secondary: #3b82f6;
+  --color-accent-violet: #8b5cf6;
+  --color-accent-teal: #14b8a6;
+  --color-success: #10b981;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-info: #38bdf8;
+
+  /* Typography Colors */
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-dim: #64748b;
+
+  /* Borders & Glass */
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --border-accent: rgba(34, 211, 238, 0.36);
+  --border-danger: rgba(239, 68, 68, 0.42);
+  --border-success: rgba(16, 185, 129, 0.38);
+  --glass-bg: linear-gradient(180deg, rgba(13, 24, 50, 0.82), rgba(7, 13, 30, 0.9));
+  --glass-blur: blur(14px);
+
+  /* Shadows */
+  --shadow-sm: 0 2px 8px rgba(2, 6, 23, 0.35);
+  --shadow-elevated: 0 12px 32px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-glow: 0 0 0 1px rgba(34, 211, 238, 0.1), 0 12px 32px rgba(2, 6, 23, 0.55);
+
+  /* Spacing & Radii */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 14px;
+  --space-lg: 20px;
+  --space-xl: 28px;
+  --space-section: clamp(16px, 2vw, 24px);
   --radius-sm: 8px;
-  --radius-md: 14px;
-  --radius-lg: 22px;
+  --radius-md: 12px;
+  --radius-card: 14px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
 
-  --font-display: Inter, "Segoe UI", Arial, sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", monospace;
+  /* Typography */
+  --font-display: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
 
-  --motion-fast: 160ms;
-  --motion-medium: 280ms;
-  --motion-slow: 600ms;
+  /* Motion */
+  --motion-fast: 150ms;
+  --motion-medium: 260ms;
+  --motion-slow: 520ms;
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Z-index layers */
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-header: 40;
+  --z-dropdown: 60;
+  --z-modal: 100;
+  --z-toast: 120;
+
+  /* Backward-compatible aliases */
+  --color-bg: var(--color-bg-primary);
+  --color-bg-elevated: var(--color-surface-elevated);
+  --color-panel: var(--color-surface);
+  --color-cyan: var(--color-accent-primary);
+  --color-blue: var(--color-accent-secondary);
+  --color-violet: var(--color-accent-violet);
+  --color-teal: var(--color-accent-teal);
+  --color-green: var(--color-success);
+  --color-red: var(--color-danger);
+  --color-amber: var(--color-warning);
+  --color-text: var(--text-primary);
+  --color-text-muted: var(--text-muted);
+  --color-border: var(--border-subtle);
 }

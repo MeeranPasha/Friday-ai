@@ -84,6 +84,7 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(false);
   const [touched, setTouched] = useState({ identifier: false, password: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -115,7 +116,7 @@ export default function LoginPage() {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({ username: identifier.trim(), password }),
+        body: JSON.stringify({ username: identifier.trim(), password, remember }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -230,6 +231,16 @@ export default function LoginPage() {
                 {touched.password && passwordError}
               </p>
             </div>
+
+            <label className="login-remember">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(event) => setRemember(event.target.checked)}
+                disabled={loading}
+              />
+              <span>Remember me on this device</span>
+            </label>
 
             <button type="submit" className="login-button" disabled={loading} aria-busy={loading}>
               {loading ? <><span className="login-spinner" aria-hidden="true" /> Signing in…</> : "Sign in"}

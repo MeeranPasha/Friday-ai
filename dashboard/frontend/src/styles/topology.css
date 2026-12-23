@@ -632,3 +632,54 @@
     grid-row: 3;
   }
 }
+
+/* Dark JARVIS SaaS overrides for Topology Workspace */
+.fr-app .topology-workspace {
+  color: var(--text-primary);
+}
+.fr-app .topology-toolbar h2,
+.fr-app .topology-routing-table h4,
+.fr-app .topology-details dd {
+  color: var(--text-primary);
+}
+.fr-app .topology-simulation-help,
+.fr-app .topology-help,
+.fr-app .topology-detail-meta,
+.fr-app .topology-details dt,
+.fr-app .topology-routing-table li span,
+.fr-app .topology-statusbar {
+  color: var(--text-muted);
+}
+.fr-app .topology-library,
+.fr-app .topology-control-panel,
+.fr-app .topology-canvas-panel,
+.fr-app .topology-statusbar {
+  background: var(--glass-bg);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-elevated);
+}
+.fr-app .topology-library-item,
+.fr-app .topology-control-panel input,
+.fr-app .topology-control-panel select,
+.fr-app .topology-control-panel textarea,
+.fr-app .topology-toolbar select,
+.fr-app .topology-routing-table li {
+  background: var(--color-surface-input);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.fr-app .topology-node {
+  background: var(--color-surface-solid);
+  border-color: var(--border-accent);
+  color: var(--text-primary);
+}
+.fr-app .topology-message {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: var(--border-accent);
+  color: #bae6fd;
+}
+.fr-app .topology-message.topology-error {
+  background: rgba(127, 29, 29, 0.42);
+  border-color: var(--border-danger);
+  color: #fecaca;
+}

@@ -1,0 +1,217 @@
+.topology-3d-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+
+.topology-3d-stage {
+  position: relative;
+  min-height: 540px;
+  height: clamp(480px, 64vh, 680px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background:
+    radial-gradient(circle at 50% 35%, rgba(34, 211, 238, 0.08), transparent 60%),
+    rgba(4, 8, 20, 0.94);
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+}
+
+.topology-3d-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+
+.topology-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.topology-3d-hud-top {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.topology-3d-badge-group,
+.topology-3d-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.topology-3d-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-accent);
+  background: rgba(7, 13, 30, 0.86);
+  backdrop-filter: blur(10px);
+  color: var(--color-accent-primary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.topology-3d-btn {
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(11, 20, 42, 0.88);
+  backdrop-filter: blur(10px);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+.topology-3d-btn:hover:not(:disabled) {
+  border-color: var(--border-accent);
+  background: var(--color-surface-hover);
+}
+
+.topology-3d-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.topology-3d-legend {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(7, 13, 30, 0.85);
+  backdrop-filter: blur(10px);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.topology-3d-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.topology-3d-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.topology-3d-inspector {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-elevated);
+  max-height: 680px;
+  overflow-y: auto;
+}
+
+.topology-3d-inspector h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text-primary);
+}
+
+.topology-3d-inspector-sub {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.topology-3d-dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+}
+
+.topology-3d-dl dt {
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.topology-3d-dl dd {
+  margin: 3px 0 0;
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.topology-3d-section-title {
+  margin: 4px 0 6px;
+  color: var(--color-accent-primary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.topology-3d-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.topology-3d-list li {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-input);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.topology-3d-fallback {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  padding: 24px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 1040px) {
+  .topology-3d-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topology-3d-inspector {
+    max-height: none;
+  }
+}

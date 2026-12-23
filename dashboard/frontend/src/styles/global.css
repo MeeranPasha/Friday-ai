@@ -15,9 +15,34 @@ body,
 body {
   min-height: 100vh;
   overflow-x: hidden;
-  background: var(--color-bg);
-  color: var(--color-text);
+  background:
+    radial-gradient(circle at 12% 0%, rgba(34, 211, 238, 0.08), transparent 38rem),
+    radial-gradient(circle at 88% 10%, rgba(59, 130, 246, 0.08), transparent 34rem),
+    var(--color-bg-primary);
+  color: var(--text-primary);
   font-family: var(--font-display);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 button,
