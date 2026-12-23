@@ -1,7 +1,7 @@
 import pytest
 
 from flask import current_app
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 from src.app import create_app
 from src.app.extensions import db
@@ -527,7 +527,7 @@ def test_redundant_network_primary_route_and_backup_failover(app, client):
     )
     assert failed.status_code == 201, failed.json
     assert failed.json["incident"]["backup_route"] == [
-        "ha", "sa", "ra", "rc", "rb", "sb", "hb",
+        "ha", "sa", "ra", "rc", "sb", "hb",
     ]
 
     with app.app_context():
@@ -563,8 +563,77 @@ def test_redundant_network_primary_route_and_backup_failover(app, client):
     backup_packet = backup.json["packets"][0]
     assert backup_packet["status"] == "SUCCESS"
     assert backup_packet["forwarding_path"] == [
-        "ha", "sa", "ra", "rc", "rb", "sb", "hb",
+        "ha", "sa", "ra", "rc", "sb", "hb",
     ]
+
+
+def test_router_b_failure_uses_router_c_alternate(app, client):
+    headers = login_as(client, "admin")
+    loaded = client.post("/api/topology/demos/redundant/load", headers=headers)
+    assert loaded.status_code == 200, loaded.json
+
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={
+            "scenario": "ROUTER_FAILURE",
+            "component_type": "DEVICE",
+            "component_id": "rb",
+        },
+    )
+    assert failed.status_code == 201, failed.json
+    assert failed.json["incident"]["affected_component_type"] == "DEVICE"
+    assert failed.json["incident"]["affected_component_id"] == "rb"
+    incident_id = failed.json["incident"]["id"]
+    assert failed.json["incident"]["backup_route"] == [
+        "ha", "sa", "ra", "rc", "sb", "hb",
+    ]
+
+    with app.app_context():
+        router_b = db.session.scalar(
+            select(NetworkDevice).where(NetworkDevice.device_id == "rb")
+        )
+        assert router_b.status == "FAILURE_CONFIRMED"
+        router_links = db.session.scalars(
+            select(NetworkLink).where(
+                or_(
+                    NetworkLink.source_id == "rb",
+                    NetworkLink.target_id == "rb",
+                )
+            )
+        ).all()
+        assert all(
+            link.status == "FAILURE_CONFIRMED"
+            and link.administrative_state == "SHUTDOWN"
+            for link in router_links
+        )
+
+    packet = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "ha",
+            "destination_device_id": "hb",
+            "packet_count": 1,
+        },
+    )
+    assert packet.status_code == 201, packet.json
+    result = packet.json["packets"][0]
+    assert result["status"] == "SUCCESS"
+    assert result["forwarding_path"] == [
+        "ha", "sa", "ra", "rc", "sb", "hb",
+    ]
+
+    with app.app_context():
+        incident = db.session.get(Incident, incident_id)
+        assert incident.status == "RECOVERY_VERIFIED"
+        checks = db.session.scalars(
+            select(RecoveryVerification).where(
+                RecoveryVerification.incident_id == incident_id
+            )
+        ).all()
+        assert checks
+        assert all(check.successful for check in checks)
 
 
 def test_basic_office_primary_link_failure_uses_backup_switch(app, client):

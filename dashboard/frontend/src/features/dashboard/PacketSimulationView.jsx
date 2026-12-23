@@ -61,6 +61,7 @@ export default function PacketSimulationView({
   const [dhcpPool, setDhcpPool] = useState("192.0.2.0/24");
   const [failureScenario, setFailureScenario] = useState("LINK_FAILURE");
   const [failureLinkId, setFailureLinkId] = useState("");
+  const [failureDeviceId, setFailureDeviceId] = useState("");
   const [running, setRunning] = useState(false);
   const [packets, setPackets] = useState([]);
   const [selectedPacketId, setSelectedPacketId] = useState("");
@@ -77,6 +78,10 @@ export default function PacketSimulationView({
   const refreshedSimulationRef = useRef(null);
 
   const devices = topology?.devices || [];
+  const routerDevices = devices.filter((device) => (
+    ["ROUTER", "CORE_ROUTER", "EDGE_ROUTER", "WIRELESS_ROUTER", "L3_SWITCH", "CORE_SWITCH"]
+      .includes(String(device.device_type || "").toUpperCase())
+  ));
   const selectedPacket = packets.find((packet) => packet.packet_id === selectedPacketId) || packets[0];
   const deviceById = useMemo(
     () => Object.fromEntries(devices.map((device) => [device.device_id, device])),
@@ -551,17 +556,26 @@ export default function PacketSimulationView({
     setRunning(true);
     onError("");
     try {
-      const payload = manual
-        ? {
-            scenario: failureScenario,
-            component_type: "LINK",
-            link_id: Number(failureLinkId),
-            component_id: `${topology.links.find((link) => String(link.id) === failureLinkId)?.source}-${topology.links.find((link) => String(link.id) === failureLinkId)?.target}`,
-          }
-        : {
-            scenario: failureScenario,
-            ...(failureLinkId ? { link_id: Number(failureLinkId) } : {}),
-          };
+      let payload;
+      if (failureScenario === "ROUTER_FAILURE") {
+        payload = {
+          scenario: failureScenario,
+          component_type: "DEVICE",
+          component_id: failureDeviceId,
+        };
+      } else if (manual) {
+        payload = {
+          scenario: failureScenario,
+          component_type: "LINK",
+          link_id: Number(failureLinkId),
+          component_id: `${topology.links.find((link) => String(link.id) === failureLinkId)?.source}-${topology.links.find((link) => String(link.id) === failureLinkId)?.target}`,
+        };
+      } else {
+        payload = {
+          scenario: failureScenario,
+          ...(failureLinkId ? { link_id: Number(failureLinkId) } : {}),
+        };
+      }
       const data = await requestJson("/api/simulation/failure", {
         method: "POST",
         headers: {
@@ -703,7 +717,11 @@ export default function PacketSimulationView({
         )}
         <label>
           Failure scenario
-          <select value={failureScenario} onChange={(event) => setFailureScenario(event.target.value)}>
+          <select value={failureScenario} onChange={(event) => {
+            setFailureScenario(event.target.value);
+            setFailureLinkId("");
+            setFailureDeviceId("");
+          }}>
             <option value="LINK_FAILURE">Link failure</option>
             <option value="ROUTER_FAILURE">Router failure</option>
             <option value="INTERFACE_SHUTDOWN">Interface shutdown</option>
@@ -713,15 +731,29 @@ export default function PacketSimulationView({
             <option value="CONGESTION">Congestion</option>
           </select>
         </label>
-        <label>
-          Target link
-          <select value={failureLinkId} onChange={(event) => setFailureLinkId(event.target.value)}>
-            <option value="">Automatic link selection</option>
-            {(topology?.links || []).map((link) => (
-              <option key={link.id} value={link.id}>{link.source} → {link.target}</option>
-            ))}
-          </select>
-        </label>
+        {failureScenario === "ROUTER_FAILURE" ? (
+          <label>
+            Target router
+            <select value={failureDeviceId} onChange={(event) => setFailureDeviceId(event.target.value)}>
+              <option value="">Select router</option>
+              {routerDevices.map((device) => (
+                <option key={device.device_id} value={device.device_id}>
+                  {device.name} · {device.device_type}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <label>
+            Target link
+            <select value={failureLinkId} onChange={(event) => setFailureLinkId(event.target.value)}>
+              <option value="">Automatic link selection</option>
+              {(topology?.links || []).map((link) => (
+                <option key={link.id} value={link.id}>{link.source} → {link.target}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
           Source device
           <select value={sourceId} onChange={(event) => setSourceId(event.target.value)} required>
@@ -801,10 +833,28 @@ export default function PacketSimulationView({
         <button type="button" onClick={reloadHistory} disabled={running || activeRun}>Reload history</button>
         <button type="button" onClick={clearCurrentView} disabled={running || activeRun}>Clear current view</button>
         <button type="button" className="danger" onClick={resetScenario} disabled={running || busy}>Reset scenario</button>
-        <button type="button" className="secondary danger" onClick={() => injectFailure(false)} disabled={running || busy}>
+        <button
+          type="button"
+          className="secondary danger"
+          onClick={() => injectFailure(false)}
+          disabled={
+            running
+            || busy
+            || (failureScenario === "ROUTER_FAILURE" ? !failureDeviceId : false)
+          }
+        >
           Inject failure automatically
         </button>
-        <button type="button" className="secondary" onClick={() => injectFailure(true)} disabled={running || busy || !failureLinkId}>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => injectFailure(true)}
+          disabled={
+            running
+            || busy
+            || (failureScenario === "ROUTER_FAILURE" ? !failureDeviceId : !failureLinkId)
+          }
+        >
           Inject failure manually
         </button>
         {selectedPacket && (

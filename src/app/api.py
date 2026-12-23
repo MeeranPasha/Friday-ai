@@ -1371,7 +1371,7 @@ DEMO_TOPOLOGIES = {
                 ],
                 "static_routes": [
                     {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "ra", "metric": 10},
-                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rb", "metric": 10},
+                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "sb", "metric": 10},
                 ],
             }},
             {"device_id": "sb", "name": "Switch B", "device_type": "SWITCH", "ip_address": "192.168.2.2/24"},
@@ -1383,6 +1383,7 @@ DEMO_TOPOLOGIES = {
             {"source": "ra", "target": "rb"},
             {"source": "ra", "target": "rc"},
             {"source": "rc", "target": "rb"},
+            {"source": "rc", "target": "sb"},
             {"source": "rb", "target": "sb"},
             {"source": "sb", "target": "hb"},
         ],
@@ -2113,20 +2114,43 @@ def simulate_failure():
                 "link": link.to_dict(),
             }), 200
         if scenario in {"ROUTER_FAILURE", "DEVICE_UNAVAILABLE"}:
-            device = db.session.scalar(
-                select(NetworkDevice).where(
-                    NetworkDevice.device_type.in_((
-                        "ROUTER", "CORE_ROUTER", "EDGE_ROUTER",
-                        "WIRELESS_ROUTER", "L3_SWITCH", "CORE_SWITCH",
-                    ))
-                ).limit(1)
-            )
+            requested_device_id = str(payload.get("component_id") or "").strip()
+            if requested_device_id:
+                device = db.session.scalar(
+                    select(NetworkDevice).where(
+                        NetworkDevice.device_id == requested_device_id,
+                    )
+                )
+            else:
+                device = db.session.scalar(
+                    select(NetworkDevice).where(
+                        NetworkDevice.device_type.in_((
+                            "ROUTER", "CORE_ROUTER", "EDGE_ROUTER",
+                            "WIRELESS_ROUTER", "L3_SWITCH", "CORE_SWITCH",
+                        ))
+                    ).limit(1)
+                )
             if device is None:
-                device = db.session.scalar(select(NetworkDevice).limit(1))
-            if device is None:
-                return jsonify({"error": "No device is available for this scenario"}), 404
+                return jsonify({"error": "Selected device was not found"}), 404
+            if scenario == "ROUTER_FAILURE" and device.device_type not in {
+                "ROUTER", "CORE_ROUTER", "EDGE_ROUTER", "WIRELESS_ROUTER",
+                "L3_SWITCH", "CORE_SWITCH",
+            }:
+                return jsonify({"error": "Router Failure requires a router device"}), 400
             payload["component_type"] = "DEVICE"
             payload["component_id"] = device.device_id
+            if scenario == "ROUTER_FAILURE":
+                for connected_link in db.session.scalars(
+                    select(NetworkLink).where(
+                        or_(
+                            NetworkLink.source_id == device.device_id,
+                            NetworkLink.target_id == device.device_id,
+                        )
+                    )
+                ).all():
+                    connected_link.status = "FAILURE_CONFIRMED"
+                    connected_link.administrative_state = "SHUTDOWN"
+                db.session.commit()
         else:
             requested_link_id = payload.get("link_id")
             link = (
@@ -2428,14 +2452,23 @@ def simulate_failure():
                 successful = False
                 details = f"Automatic verification packet could not be sent: {error}"
             else:
-                successful = result["status"] == "SUCCESS"
+                actual_path = result["forwarding_path"] or []
+                successful = (
+                    result["status"] == "SUCCESS"
+                    and actual_path == active_route
+                )
                 details = (
                     "Automatic ICMP verification packet delivered along "
                     f"{' -> '.join(result['forwarding_path'])}."
                     if successful
                     else (
-                        "Automatic ICMP verification packet failed: "
-                        f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                        f"Automatic ICMP verification packet did not use active route "
+                        f"{' -> '.join(actual_path)}."
+                        if result["status"] == "SUCCESS"
+                        else (
+                            "Automatic ICMP verification packet failed: "
+                            f"{result['drop_reason'] or 'DESTINATION_UNREACHABLE'}."
+                        )
                     )
                 )
                 packet = PacketSimulation(
