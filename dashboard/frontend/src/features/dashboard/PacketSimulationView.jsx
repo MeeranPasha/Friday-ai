@@ -944,9 +944,12 @@ export default function PacketSimulationView({
                     <div><dt>Packet ID</dt><dd>{selectedPacket.packet_id}</dd></div>
                     <div><dt>Latency</dt><dd>{selectedPacket.latency_ms} ms</dd></div>
                     <div><dt>TTL</dt><dd>{selectedPacket.remaining_ttl} / {selectedPacket.initial_ttl}</dd></div>
+                    <div><dt>Previous device</dt><dd>{deviceById[(selectedPacket.events || []).at(-1)?.details?.previous_device_id]?.name || (selectedPacket.events || []).at(-1)?.details?.previous_device_id || "—"}</dd></div>
+                    <div><dt>Current device</dt><dd>{deviceById[(selectedPacket.events || []).at(-1)?.details?.current_device_id || (selectedPacket.events || []).at(-1)?.device_id]?.name || (selectedPacket.events || []).at(-1)?.details?.current_device_id || (selectedPacket.events || []).at(-1)?.device_id || "—"}</dd></div>
                     <div><dt>Current hop</dt><dd>{selectedPacket.current_hop ?? "—"}</dd></div>
                     <div><dt>Next hop</dt><dd>{deviceById[selectedPacket.next_hop]?.name || selectedPacket.next_hop || "—"}</dd></div>
                     <div><dt>Interface</dt><dd>{selectedPacket.current_interface || "—"}</dd></div>
+                    <div><dt>Current link</dt><dd>{(selectedPacket.events || []).at(-1)?.link_id || (selectedPacket.events || []).at(-1)?.details?.link_id || "—"}</dd></div>
                     <div><dt>Current status</dt><dd>{statusLabel(selectedPacket.status).replace("_", " ")}</dd></div>
                     <div><dt>Created</dt><dd>{formatTime(selectedPacket.started_at)}</dd></div>
                     <div><dt>Completed</dt><dd>{formatTime(selectedPacket.completed_at)}</dd></div>

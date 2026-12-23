@@ -319,6 +319,7 @@ def iter_packet_events(
             return outcome("FAILED", selected_route)
 
         path.append(device_id)
+        previous_hop = selected_route[index - 1] if index > 0 else None
         yield make_event(
             "HOP_ARRIVED",
             "HOP_ARRIVED",
@@ -326,6 +327,8 @@ def iter_packet_events(
             device_id=device_id,
             details={
                 "hop_number": hop_number,
+                "previous_device_id": previous_hop,
+                "current_device_id": device_id,
                 "next_hop": next_hop,
                 "remaining_ttl": remaining_ttl,
             },
@@ -444,8 +447,11 @@ def iter_packet_events(
             link_id=link.id,
             details={
                 "hop_number": hop_number,
+                "previous_device_id": previous_hop,
+                "current_device_id": device_id,
                 "next_hop": next_hop,
                 "interface_id": interface_id,
+                "link_id": link.id,
                 "decision": "FORWARD",
                 "reason": (
                     router_decision["reason"]
@@ -463,9 +469,12 @@ def iter_packet_events(
             link_id=link.id,
             details={
                 "hop_number": hop_number,
+                "previous_device_id": previous_hop,
+                "current_device_id": device_id,
                 "next_hop": next_hop,
                 "interface_id": interface_id,
                 "remaining_ttl": remaining_ttl,
+                "link_id": link.id,
             },
         )
         link_schedule = scheduler.schedule(link, packet_id, packet_size)
@@ -527,6 +536,8 @@ def iter_packet_events(
             link_id=link.id,
             details={
                 "hop_number": hop_number,
+                "previous_device_id": device_id,
+                "current_device_id": next_hop,
                 "from_device_id": device_id,
                 "to_device_id": next_hop,
                 "interface_id": interface_id,
@@ -535,6 +546,7 @@ def iter_packet_events(
                 "transmission_ms": transmission_ms,
                 "queue_wait_ms": queue_wait_ms,
                 "playback_delay_ms": delay_ms,
+                "link_id": link.id,
             },
         )
         latency_ms += link.latency_ms or 0
@@ -563,10 +575,13 @@ def iter_packet_events(
             details={
                 "hop_number": hop_number,
                 "next_hop": next_hop,
+                "previous_device_id": device_id,
+                "current_device_id": next_hop,
                 "interface_id": interface_id,
                 "latency_ms": link.latency_ms or 0,
                 "packet_size": packet_size,
                 "configured_packet_loss_pct": packet_loss,
+                "link_id": link.id,
             },
         )
 

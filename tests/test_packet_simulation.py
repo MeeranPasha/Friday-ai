@@ -447,6 +447,35 @@ def test_icmp_simulation_rejects_missing_ip_configuration_and_bad_limits(client)
         assert db.session.scalar(select(PacketSimulationEvent.id)) is None
 
 
+def test_link_events_include_previous_current_next_and_link_context(app):
+    configure_endpoints(app)
+    with app.app_context():
+        engine = app.extensions["friday_network_engine"]
+        from src.app.network.packet_simulation import simulate_packet
+        result = simulate_packet(
+            engine=engine,
+            simulation_id="context-test",
+            packet_id="pkt-context",
+            source_device_id="h1",
+            destination_device_id="h2",
+            packet_size=64,
+            ttl=64,
+            random_seed=1,
+        )
+
+    transmission_events = [
+        event for event in result["events"]
+        if event["event_type"] == "LINK_TRANSMISSION_STARTED"
+    ]
+    assert transmission_events
+    for event in transmission_events:
+        details = event["details"]
+        assert details["from_device_id"]
+        assert details["to_device_id"]
+        assert details["previous_device_id"] == details["from_device_id"]
+        assert details["link_id"]
+
+
 def test_live_icmp_streams_persisted_route_events_and_supports_replay(app, client):
     configure_endpoints(app)
     headers = login_headers(client)
