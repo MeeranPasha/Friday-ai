@@ -4,14 +4,13 @@ import { describe, expect, it } from "vitest";
 
 
 describe("FRIDAY dashboard implementation", () => {
-  it("uses the persisted FRIDAY topology in the replacement dashboard", () => {
+  it("uses a flat operational topology instead of a 3D core", () => {
     const source = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
     );
-    expect(source).toContain("TopologyPreview");
-    expect(source).toContain("topology?.devices");
-    expect(source).not.toContain("const NODES = [");
+    expect(source).toContain("FlatNetworkMap");
+    expect(source).not.toContain("<NetworkMap topology=");
   });
 
   it("displays backend ML and insufficient-data states", () => {
@@ -40,9 +39,9 @@ describe("FRIDAY dashboard implementation", () => {
     expect(shell).toContain("No alerts recorded.");
     expect(shell).toContain("No network incidents recorded.");
     expect(shell).toContain("No traffic observations with packet counts available.");
-    expect(dashboard).toContain("metrics.detected_anomalies");
-    expect(dashboard).toContain("trafficObservations.length");
-    expect(dashboard).toContain("Network overview");
+    expect(dashboard).toContain("metrics?.packet_count_observations");
+    expect(dashboard).toContain("metrics?.traffic_observation_count");
+    expect(dashboard).toContain("metrics?.detected_anomalies ?? \"—\"");
     expect(topology).toContain("Device library");
   });
 
@@ -99,7 +98,7 @@ describe("FRIDAY dashboard implementation", () => {
     expect(dashboard).toContain('label: "Packet Simulation"');
   });
 
-  it("uses persisted alerts in the replacement dashboard", () => {
+  it("provides semantic Recorded Alerts category tabs backed by real alert filtering", () => {
     const dashboard = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
@@ -108,10 +107,15 @@ describe("FRIDAY dashboard implementation", () => {
       path.resolve(process.cwd(), "src/styles/jarvis-dashboard.css"),
       "utf8",
     );
-    expect(dashboard).toContain("function ActivityPanel");
-    expect(dashboard).toContain("No persisted alerts are available.");
-    expect(dashboard).toContain("Recent alerts");
-    expect(css).toContain(".friday-activity");
+    expect(dashboard).toContain("ALERT_CATEGORIES");
+    expect(dashboard).toContain('"CRITICAL", "WARNING", "INFORMATIONAL", "RECOVERY", "RESOLVED"');
+    expect(dashboard).toContain("function alertCategory(alert)");
+    expect(dashboard).toContain("aria-selected=");
+    expect(css).toContain(".alert-category-critical");
+    expect(css).toContain(".alert-category-warning");
+    expect(css).toContain(".alert-category-informational");
+    expect(css).toContain(".alert-category-recovery");
+    expect(css).toContain(".alert-category-resolved");
   });
 
   it("provides a topology packet tool with source, destination and backend event animation", () => {
