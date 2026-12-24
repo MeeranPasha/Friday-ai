@@ -118,9 +118,6 @@ def create_app(test_config=None):
                 db.session.add(Role(name=role_name))
         db.session.commit()
 
-        from .templates_service import seed_builtin_templates
-        seed_builtin_templates()
-
         interrupted_runs = db.session.scalars(
             select(PacketSimulationRun).where(
                 PacketSimulationRun.status.in_(("QUEUED", "RUNNING", "PAUSED"))
