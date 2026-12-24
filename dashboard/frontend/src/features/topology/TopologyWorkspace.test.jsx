@@ -1,42 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuthContext } from "../../auth/AuthContext";
 import TopologyWorkspace from "./TopologyWorkspace";
-
-vi.mock("@xyflow/react", () => ({
-  Background: () => null,
-  Controls: () => null,
-  MiniMap: () => null,
-  ReactFlow: ({ nodes, edges, forceColorMode, onNodesChange, onEdgesChange }) => (
-    <div>
-      <button
-        type="button"
-        onClick={() => onNodesChange({
-          applyTo: (current) => current.map((node) => ({
-            ...node,
-            position: { ...node.position, x: 40 },
-          })),
-        })}
-      >
-        Apply node change
-      </button>
-      <button
-        type="button"
-        onClick={() => onEdgesChange({
-          applyTo: (current) => current.map((edge) => ({ ...edge, selected: true })),
-        })}
-      >
-        Apply edge change
-      </button>
-      <output data-testid="node-position">{nodes[0]?.position.x}</output>
-      <output data-testid="edge-label">{edges[0]?.label}</output>
-      <output data-testid="edge-color">{edges[0]?.style.stroke}</output>
-      <output data-testid="flow-color-mode">{forceColorMode}</output>
-      <output data-testid="edge-selection">{String(edges[0]?.selected || false)}</output>
-    </div>
-  ),
-}));
 
 function jsonResponse(data, status = 200) {
   return {
@@ -46,133 +11,72 @@ function jsonResponse(data, status = 200) {
   };
 }
 
+const DEMOS = [
+  { id: "basic-office", name: "Basic Office Network", network_type: "Redundant Switch LAN", description: "Office LAN", device_count: 4, link_count: 4 },
+  { id: "redundant", name: "Redundant Network", network_type: "Redundant Dual-Router", description: "Redundant routers", device_count: 7, link_count: 8 },
+  { id: "enterprise-office", name: "Enterprise Office Network", network_type: "Enterprise Multi-Subnet LAN", description: "Enterprise LAN", device_count: 7, link_count: 6 },
+  { id: "college-campus", name: "College Campus Network", network_type: "Campus Distribution", description: "Campus network", device_count: 6, link_count: 5 },
+  { id: "data-center", name: "Advanced Data Center Network", network_type: "Spine-Leaf Data Center", description: "Spine-leaf", device_count: 7, link_count: 7 },
+];
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-describe("TopologyWorkspace history controls", () => {
-  it("sends undo and redo with the loaded topology version", async () => {
-    let version = "version-1";
-    let history = { can_undo: true, can_redo: false };
+describe("TopologyWorkspace Demo Networks", () => {
+  it("lists all five demo topologies and loads a selected topology from the backend", async () => {
     const fetchMock = vi.fn(async (url, options = {}) => {
-      if (url === "/api/topology") {
+      if (url === "/api/topology/demos") {
+        return jsonResponse({ demos: DEMOS });
+      }
+      if (url === "/api/topology/demos/redundant/load" && options.method === "POST") {
         return jsonResponse({
-          devices: [],
-          links: [],
-          routing_tables: [],
-          version,
-          history,
+          demo: DEMOS[1],
+          active_network: { network_id: "demo:redundant", template_id: "redundant", name: "Redundant Network" },
+          topology: {
+            devices: [{ device_id: "ha", name: "Host A", device_type: "HOST", status: "HEALTHY" }],
+            links: [],
+            version: "abc12345",
+          },
+          readiness: { ready: true, issues: [] },
         });
       }
-      if (url === "/api/topology/snapshots") return jsonResponse({ snapshots: [] });
-      if (url === "/api/topology/undo") {
-        version = "version-2";
-        history = { can_undo: false, can_redo: true };
-        return jsonResponse({ undo: true, version, history });
-      }
-      if (url === "/api/topology/redo") {
-        version = "version-3";
-        history = { can_undo: true, can_redo: false };
-        return jsonResponse({ redo: true, version, history });
-      }
-      throw new Error(`Unexpected request: ${options.method || "GET"} ${url}`);
+      throw new Error(`Unexpected fetch: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const onTopologyLoaded = vi.fn();
     render(
-      <AuthContext.Provider value={{ csrfToken: "test-csrf" }}>
-        <TopologyWorkspace isAdmin />
-      </AuthContext.Provider>,
+      <TopologyWorkspace
+        isAdmin
+        csrfToken="csrf-token-1"
+        topology={{ devices: [], links: [] }}
+        onTopologyLoaded={onTopologyLoaded}
+      />,
     );
 
-    const undo = await screen.findByRole("button", { name: "Undo topology change" });
-    await waitFor(() => expect(undo.disabled).toBe(false));
-    fireEvent.click(undo);
-    const redo = await screen.findByRole("button", { name: "Redo topology change" });
-    await waitFor(() => expect(redo.disabled).toBe(false));
-    fireEvent.click(redo);
+    const selector = await screen.findByLabelText("Load a functional demonstration");
+    expect(screen.getByText("Basic Office Network", { selector: "h3" })).toBeTruthy();
+    expect(screen.getByText("College Campus Network", { selector: "h3" })).toBeTruthy();
+    expect(screen.getByText("Advanced Data Center Network", { selector: "h3" })).toBeTruthy();
+    expect(screen.queryByText("Device library")).toBeNull();
+    expect(screen.queryByText("Import topology JSON")).toBeNull();
+
+    fireEvent.change(selector, { target: { value: "redundant" } });
+    fireEvent.click(screen.getByRole("button", { name: "Load demo topology" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/topology/undo",
+        "/api/topology/demos/redundant/load",
         expect.objectContaining({
           method: "POST",
-          headers: expect.objectContaining({
-            "X-CSRF-Token": "test-csrf",
-            "If-Match": "version-1",
-          }),
+          headers: { "X-CSRF-Token": "csrf-token-1" },
         }),
       );
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/api/topology/redo",
-        expect.objectContaining({
-          method: "POST",
-          headers: expect.objectContaining({
-            "X-CSRF-Token": "test-csrf",
-            "If-Match": "version-2",
-          }),
-        }),
-      );
+      expect(onTopologyLoaded).toHaveBeenCalledTimes(1);
     });
-
-  });
-
-  it("applies XYFlow v13 node and edge change sets", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (url) => {
-      if (url === "/api/topology") {
-        return jsonResponse({
-          devices: [
-            {
-              id: 1,
-              device_id: "router-a",
-              name: "Router A",
-              device_type: "ROUTER",
-              status: "HEALTHY",
-              position: { x: 10, y: 20 },
-              properties: {},
-            },
-            {
-              id: 2,
-              device_id: "host-b",
-              name: "Host B",
-              device_type: "HOST",
-              status: "HEALTHY",
-              position: { x: 200, y: 20 },
-              properties: {},
-            },
-          ],
-          links: [{
-            id: 1,
-            source: "router-a",
-            target: "host-b",
-            status: "HEALTHY",
-            connection_type: "ETHERNET",
-          }],
-          routing_tables: [],
-          version: "version-1",
-        });
-      }
-      if (url === "/api/topology/snapshots") return jsonResponse({ snapshots: [] });
-      throw new Error(`Unexpected request: ${url}`);
-    }));
-
-    render(
-      <AuthContext.Provider value={{ csrfToken: "test-csrf" }}>
-        <TopologyWorkspace isAdmin />
-      </AuthContext.Provider>,
-    );
-
-    await waitFor(() => expect(screen.getByTestId("node-position").textContent).toBe("10"));
-    expect(screen.getByTestId("edge-label").textContent).toBe("ETHERNET");
-    expect(screen.getByTestId("edge-color").textContent).toBe("#1d4ed8");
-    expect(screen.getByTestId("flow-color-mode").textContent).toBe("light");
-    fireEvent.click(screen.getByRole("button", { name: "Apply node change" }));
-    fireEvent.click(screen.getByRole("button", { name: "Apply edge change" }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("node-position").textContent).toBe("40");
-      expect(screen.getByTestId("edge-selection").textContent).toBe("true");
-    });
+    expect(await screen.findByText(/Loaded Redundant Network/)).toBeTruthy();
   });
 });

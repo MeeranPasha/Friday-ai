@@ -2,69 +2,89 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-
-describe("FRIDAY dashboard implementation", () => {
-  it("uses a flat operational topology instead of a 3D core", () => {
+describe("FRIDAY AI integrated dashboard", () => {
+  it("uses the dynamic 3D NetworkCommandMap instead of FlatNetworkMap", () => {
     const source = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
     );
-    expect(source).toContain("FlatNetworkMap");
-    expect(source).not.toContain("<NetworkMap topology=");
+    expect(source).toContain("NetworkCommandMap");
+    expect(source).not.toContain("FlatNetworkMap");
   });
 
-  it("displays backend ML and insufficient-data states", () => {
-    const shell = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
-      "utf8",
-    );
-    expect(shell).toContain("MLAnalyticsView");
-    expect(shell).toContain("INSUFFICIENT DATA");
-    expect(shell).toContain("async function trainCICModel()");
-  });
-
-  it("uses explicit empty states and database-backed operational counters", () => {
-    const shell = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
-      "utf8",
-    );
+  it("removes the old 2D topology builder and Threat Analysis completely", () => {
     const dashboard = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
     );
     const topology = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
+      "utf8",
+    );
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/jarvis-dashboard.css"),
+      "utf8",
+    );
+    const pkg = fs.readFileSync(
+      path.resolve(process.cwd(), "package.json"),
+      "utf8",
+    );
+
+    expect(pkg).not.toContain("@xyflow/react");
+    expect(topology).not.toContain("Device library");
+    expect(topology).not.toContain("application/friday-device");
+    expect(topology).not.toContain("/api/topology/import");
+    expect(topology).not.toContain("/api/topology/undo");
+    expect(topology).not.toContain("/api/topology/snapshots");
+    expect(topology).toContain("/api/topology/demos");
+    expect(topology).toContain("DEMO NETWORKS");
+
+    expect(dashboard.toLowerCase()).not.toContain("threat analysis");
+    expect(dashboard).not.toContain("ICON.threat");
+    expect(css).not.toContain(".a-threat");
+  });
+
+  it("displays backend-derived metrics and honest empty states without fake data", () => {
+    const shell = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/DashboardShell.jsx"),
+      "utf8",
+    );
+    const dashboard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
     );
     expect(shell).toContain("No alerts recorded.");
     expect(shell).toContain("No network incidents recorded.");
-    expect(shell).toContain("No traffic observations with packet counts available.");
-    expect(dashboard).toContain("metrics?.packet_count_observations");
-    expect(dashboard).toContain("metrics?.traffic_observation_count");
-    expect(dashboard).toContain("metrics?.detected_anomalies ?? \"—\"");
-    expect(topology).toContain("Device library");
+    expect(dashboard).toContain("No persisted alerts have been recorded.");
+    expect(dashboard).toContain("No packet activity.");
+    expect(dashboard).toContain("metrics?.total_devices");
+    expect(dashboard).toContain("metrics?.packets_sent");
+    expect(dashboard).toContain("metrics?.packets_delivered");
+    expect(dashboard).toContain("metrics?.packets_dropped");
+    expect(dashboard).not.toContain("SIMULATED FEED");
   });
 
-  it("provides a native topology builder without external simulator controls", () => {
+  it("provides Command Center simulation controls and failure triggers", () => {
     const dashboard = fs.readFileSync(
       path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
       "utf8",
     );
-    const tokens = fs.readFileSync(
-      path.resolve(process.cwd(), "src/styles/tokens.css"),
+    const hook = fs.readFileSync(
+      path.resolve(process.cwd(), "src/features/dashboard/usePacketSimulation.js"),
       "utf8",
     );
-    const topology = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
-      "utf8",
-    );
-    expect(topology).not.toContain("/api/integrations/");
-    expect(dashboard).not.toContain("EXTERNAL NETWORK SIMULATOR");
-    expect(topology).toContain("application/friday-device");
-    expect(topology).toContain("/api/topology/import");
-    expect(topology).toContain("Connect devices by dragging between their handles.");
-    expect(tokens).toContain("--color-bg-primary: #040814");
-    expect(tokens).toContain("--color-bg: var(--color-bg-primary)");
+    expect(dashboard).toContain("SIMULATION &amp; FAILURE CONTROL DECK");
+    expect(dashboard).toContain("START");
+    expect(dashboard).toContain("PAUSE");
+    expect(dashboard).toContain("RESUME");
+    expect(dashboard).toContain("STEP");
+    expect(dashboard).toContain("STOP");
+    expect(dashboard).toContain("RESET");
+    expect(dashboard).toContain("Trigger Failure");
+    expect(hook).toContain('"/api/simulation/packets"');
+    expect(hook).toContain('"/api/simulation/failure"');
+    expect(hook).toContain('"/api/simulation/reset"');
+    expect(hook).toContain('"simulation:event"');
   });
 
   it("exposes automatic and manual recovery controls in Recovery Management", () => {
@@ -78,24 +98,6 @@ describe("FRIDAY dashboard implementation", () => {
     expect(shell).toContain("Verify recovery");
     expect(shell).toContain("Restore failed link");
     expect(shell).toContain("/api/topology/links/${link.id}/restore");
-  });
-
-  it("uses backend events for live ICMP playback and simulation controls", () => {
-    const simulation = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/dashboard/PacketSimulationView.jsx"),
-      "utf8",
-    );
-    const dashboard = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/dashboard/JarvisDashboard.jsx"),
-      "utf8",
-    );
-    expect(simulation).toContain('"/api/simulation/packets"');
-    expect(simulation).toContain("Simulation event timeline");
-    expect(simulation).toContain('"simulation:event"');
-    expect(simulation).toContain("LINK_TRANSMISSION_STARTED");
-    expect(simulation).toContain("Step event");
-    expect(simulation).toContain("controlSimulation(\"pause\")");
-    expect(dashboard).toContain('label: "Packet Simulation"');
   });
 
   it("provides semantic Recorded Alerts category tabs backed by real alert filtering", () => {
@@ -116,29 +118,5 @@ describe("FRIDAY dashboard implementation", () => {
     expect(css).toContain(".alert-category-informational");
     expect(css).toContain(".alert-category-recovery");
     expect(css).toContain(".alert-category-resolved");
-  });
-
-  it("provides a topology packet tool with source, destination and backend event animation", () => {
-    const topology = fs.readFileSync(
-      path.resolve(process.cwd(), "src/features/topology/TopologyWorkspace.jsx"),
-      "utf8",
-    );
-    const css = fs.readFileSync(
-      path.resolve(process.cwd(), "src/styles/topology.css"),
-      "utf8",
-    );
-    expect(topology).toContain("Create Packet");
-    expect(topology).toContain("PacketEnvelopeIcon");
-    expect(topology).not.toContain('aria-hidden="true">✉');
-    expect(topology).toContain("waiting-source");
-    expect(topology).toContain("packetSourceId");
-    expect(topology).toContain("packetDestinationId");
-    expect(topology).toContain("/api/simulation/packets");
-    expect(topology).toContain("simulation:event");
-    expect(topology).toContain("LINK_TRANSMISSION_STARTED");
-    expect(topology).toContain("Test 100% packet loss");
-    expect(topology).toContain("Restore packet loss");
-    expect(topology).toContain('"PACKET_DROPPED", "PACKET_FAILED", "PACKET_CANCELLED", "PACKET_DELIVERED"');
-    expect(css).toContain(".topology-packet-marker");
   });
 });

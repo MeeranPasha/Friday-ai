@@ -4,29 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "../../auth/AuthContext";
 import PacketSimulationView from "./PacketSimulationView";
 
-vi.mock("@xyflow/react", () => ({
-  Background: () => null,
-  Controls: () => null,
-  MarkerType: { ArrowClosed: "arrow" },
-  ReactFlow: ({ nodes, edges }) => (
-    <div data-testid="flow">
-      {nodes.map((node) => (
-        <div
-          key={node.id}
-          data-testid={`flow-node-${node.id}`}
-          className={node.className}
-          data-position={JSON.stringify(node.position)}
-        >
-          {node.data.label}
-        </div>
-      ))}
-      {edges.map((edge) => (
-        <div key={edge.id} data-testid={`flow-edge-${edge.id}`} data-stroke={edge.style.stroke} />
-      ))}
-    </div>
-  ),
-}));
-
 function createSocket() {
   const handlers = new Map();
   return {
@@ -56,14 +33,17 @@ function jsonResponse(data, status = 200) {
 }
 
 const topology = {
+  version: "topo-v1",
+  active_network: { network_id: "demo:basic-office", name: "Basic Office Network" },
   devices: [
     { device_id: "host-a", name: "Host A", device_type: "HOST", status: "HEALTHY", ip_address: "192.0.2.1" },
     { device_id: "host-b", name: "Host B", device_type: "HOST", status: "HEALTHY", ip_address: "192.0.2.2" },
   ],
-  links: [{ id: "link-1", source: "host-a", target: "host-b", latency_ms: 20 }],
+  links: [{ id: 1, source: "host-a", target: "host-b", latency_ms: 20, status: "HEALTHY", administrative_state: "UP", weight: 1 }],
 };
 
 function setup() {
+  window.sessionStorage.clear();
   const socket = createSocket();
   let runStatus = "PAUSED";
   const packet = {
@@ -91,13 +71,13 @@ function setup() {
       expect(request.execution_mode).toBe("live");
       return jsonResponse({
         simulation_id: "simulation-1",
-        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0 },
+        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0, topology_version: "topo-v1" },
         packets: [packet],
       }, 202);
     }
     if (path === "/api/simulation/runs/simulation-1") {
       return jsonResponse({
-        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0 },
+        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0, topology_version: "topo-v1" },
         packets: [{ ...packet }],
       });
     }
@@ -113,7 +93,7 @@ function setup() {
         stop: "STOPPING",
       }[control[1]];
       return jsonResponse({
-        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0 },
+        run: { simulation_id: "simulation-1", status: runStatus, event_sequence: 0, topology_version: "topo-v1" },
       });
     }
     throw new Error(`Unexpected request: ${options.method || "GET"} ${path}`);
@@ -123,6 +103,7 @@ function setup() {
     topology,
     csrfToken: "test-csrf-token",
     busy: false,
+    isAdmin: true,
     onRefresh: vi.fn(),
     onError: vi.fn(),
     onNotice: vi.fn(),
@@ -142,7 +123,7 @@ afterEach(() => {
 });
 
 describe("PacketSimulationView", () => {
-  it("uses backend events to select the route and move packet state", async () => {
+  it("uses backend events to select the route and move packet state in 3D", async () => {
     const { socket, fetchMock } = setup();
     fireEvent.click(screen.getByRole("button", { name: "Start simulation" }));
 
@@ -156,6 +137,8 @@ describe("PacketSimulationView", () => {
       event_type: eventType,
       status,
       device_id: deviceId,
+      link_id: 1,
+      topology_version: "topo-v1",
       message: eventType,
       details,
       timestamp: "2025-01-01T00:00:00Z",
@@ -173,8 +156,7 @@ describe("PacketSimulationView", () => {
     }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("flow-edge-link-1").getAttribute("data-stroke")).toBe("#2563eb");
-      expect(screen.getByTestId("flow-node-packet:packet-123456")).toBeTruthy();
+      expect(screen.getByText("Host A → Host B")).toBeTruthy();
       expect(screen.getByText("LINK TRANSMISSION STARTED · IN_PROGRESS · Host A")).toBeTruthy();
     });
     expect(fetchMock).toHaveBeenCalledWith(
@@ -183,8 +165,8 @@ describe("PacketSimulationView", () => {
     );
 
     socket.dispatch("simulation:event", event(4, "PACKET_DELIVERED", "DELIVERED", "host-b"));
-    await waitFor(() => expect(screen.getAllByText("SUCCESS").length).toBeGreaterThan(0));
-    expect(screen.getByText("PACKET DELIVERED")).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByText("DELIVERED").length).toBeGreaterThan(0));
+    expect(screen.getByText(/PACKET DELIVERED/)).toBeTruthy();
   });
 
   it("sends pause, step, and resume to the backend control API", async () => {

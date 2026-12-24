@@ -228,6 +228,8 @@ class PacketSimulationManager:
             "status": event["status"],
             "message": event["message"],
             "details": details,
+            "topology_version": (run.request_data or {}).get("topology_version"),
+            "network_version": (run.request_data or {}).get("network_version") or (run.request_data or {}).get("topology_version"),
             "timestamp": event["occurred_at"],
         }
         socketio.emit("simulation:event", payload, to=f"simulation:{simulation_id}")
@@ -292,6 +294,12 @@ class PacketSimulationManager:
                     for packet in packet_records
                 ]
                 while generators:
+                    expected_net_version = (run.request_data or {}).get("network_version")
+                    if expected_net_version:
+                        from ..api import _get_active_network
+                        current_net = _get_active_network()
+                        if current_net and current_net.get("version") != expected_net_version:
+                            control.stop()
                     remaining = []
                     for packet, generator in generators:
                         allowed, stepped, event, result = self._advance_packet(

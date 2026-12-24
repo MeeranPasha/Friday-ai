@@ -1,12 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import TopologyWorkspace from "../topology/TopologyWorkspace";
 import JarvisDashboard from "./JarvisDashboard";
+import { usePacketSimulation } from "./usePacketSimulation";
 import "../../styles/dashboard.css";
 
-const Topology3DView = lazy(() => import("../topology/Topology3DView"));
-const TemplatesWorkspace = lazy(() => import("../templates/TemplatesWorkspace"));
 const PacketSimulationView = lazy(() => import("./PacketSimulationView"));
 
 async function requestJson(url, options) {
@@ -30,6 +29,7 @@ export default function DashboardShell({ role }) {
     setUser,
     setCsrfToken,
     realtimeEventCount,
+    realtimeSocket,
   } = useAuth();
   const [dashboard, setDashboard] = useState(null);
   const [monitoring, setMonitoring] = useState(null);
@@ -39,6 +39,7 @@ export default function DashboardShell({ role }) {
   const [analytics, setAnalytics] = useState(null);
   const [recoveryMetrics, setRecoveryMetrics] = useState(null);
   const [topology, setTopology] = useState(null);
+  const [demoTopologies, setDemoTopologies] = useState([]);
   const [trafficObservations, setTrafficObservations] = useState([]);
   const [mlStatus, setMlStatus] = useState(null);
   const [mlEvaluations, setMlEvaluations] = useState([]);
@@ -57,7 +58,7 @@ export default function DashboardShell({ role }) {
   const [busy, setBusy] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
-  const [loadedTemplate, setLoadedTemplate] = useState(null);
+  const refreshInFlightRef = useRef(null);
 
   const isAdmin = role === "ADMINISTRATOR";
   const basePath = isAdmin ? "/admin" : "/analyst";
@@ -65,8 +66,6 @@ export default function DashboardShell({ role }) {
   const pageTitle = {
     overview: isAdmin ? "Command Centre" : "SOC Overview",
     topology: "Network Topology",
-    topology3d: "3D Network Topology",
-    templates: "Running Templates",
     simulation: "Packet Simulation",
     monitoring: "Monitoring",
     alerts: "Alerts",
@@ -79,38 +78,51 @@ export default function DashboardShell({ role }) {
   }[activeSection] || "Command Centre";
 
   const refreshData = useCallback(async () => {
-    const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
-    const [dashboardData, monitoringData, monitoringObservationData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData] = await Promise.all([
-      requestJson(dashboardUrl),
-      requestJson("/api/monitoring/status"),
-      requestJson("/api/monitoring/observations?limit=100"),
-      requestJson("/api/alerts"),
-      requestJson("/api/incidents"),
-      requestJson("/api/topology"),
-      requestJson("/api/analyst/status"),
-      requestJson("/api/traffic/observations?limit=100"),
-      requestJson("/api/ml/status"),
-      requestJson("/api/ml/evaluations?limit=20"),
-      requestJson("/api/ml/predictions?limit=100"),
-      requestJson("/api/network/metrics"),
-    ]);
-    const currentDashboard = {
-      ...dashboardData,
-      system: { ...dashboardData.system, ...engineData },
-      topology: topologyData,
-    };
-    setDashboard(currentDashboard);
-    setMonitoring(monitoringData.monitoring);
-    setMonitoringObservations(monitoringObservationData.observations || []);
-    setAlerts(alertData.alerts || []);
-    setIncidents(incidentData.incidents || []);
-    setTopology(topologyData);
-    setTrafficObservations(trafficData.observations || []);
-    setMlStatus(mlStatusData.ml);
-    setMlEvaluations(evaluationData.evaluations || []);
-    setMlPredictions(predictionData.predictions || []);
-    setNetworkMetrics(networkMetricsData.network);
-    return currentDashboard;
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+    const task = (async () => {
+      const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
+      const [dashboardData, monitoringData, monitoringObservationData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData, demosData] = await Promise.all([
+        requestJson(dashboardUrl),
+        requestJson("/api/monitoring/status"),
+        requestJson("/api/monitoring/observations?limit=100"),
+        requestJson("/api/alerts"),
+        requestJson("/api/incidents"),
+        requestJson("/api/topology"),
+        requestJson("/api/analyst/status"),
+        requestJson("/api/traffic/observations?limit=100"),
+        requestJson("/api/ml/status"),
+        requestJson("/api/ml/evaluations?limit=20"),
+        requestJson("/api/ml/predictions?limit=100"),
+        requestJson("/api/network/metrics"),
+        requestJson("/api/topology/demos"),
+      ]);
+      const currentDashboard = {
+        ...dashboardData,
+        system: { ...dashboardData.system, ...engineData },
+        topology: topologyData,
+      };
+      setDashboard(currentDashboard);
+      setMonitoring(monitoringData.monitoring);
+      setMonitoringObservations(monitoringObservationData.observations || []);
+      setAlerts(alertData.alerts || []);
+      setIncidents(incidentData.incidents || []);
+      setTopology(topologyData);
+      setDemoTopologies(demosData.demos || []);
+      setTrafficObservations(trafficData.observations || []);
+      setMlStatus(mlStatusData.ml);
+      setMlEvaluations(evaluationData.evaluations || []);
+      setMlPredictions(predictionData.predictions || []);
+      setNetworkMetrics(networkMetricsData.network);
+      return currentDashboard;
+    })();
+    refreshInFlightRef.current = task;
+    try {
+      return await task;
+    } finally {
+      refreshInFlightRef.current = null;
+    }
   }, [isAdmin]);
 
   useEffect(() => {
@@ -338,51 +350,81 @@ export default function DashboardShell({ role }) {
     }
   }, [refreshData]);
 
-  const navItems = [
-    { label: isAdmin ? "Command Centre" : "SOC Overview", path: "" },
-    { label: "Network Topology", path: "topology" },
-    { label: "3D Topology", path: "topology3d" },
-    { label: "Running Templates", path: "templates" },
-    { label: "Packet Simulation", path: "simulation" },
-    { label: "Monitoring", path: "monitoring" },
-    { label: "Alerts", path: "alerts" },
-    { label: "Incidents", path: "incidents" },
-    { label: "Recovery", path: "recovery" },
-    { label: "Analytics", path: "analytics" },
-    { label: "ML Analytics", path: "ml" },
-    { label: "Reports", path: "reports" },
-    ...(isAdmin ? [{ label: "Settings", path: "settings" }] : []),
-  ];
+  const simulation = usePacketSimulation({
+    topology,
+    csrfToken,
+    realtimeSocket,
+    user,
+    onRefresh: refreshAfterSimulation,
+    onError: setPageError,
+    onNotice: setNotice,
+  });
+
+  async function loadDemoTopology(demoId) {
+    if (!demoId) return;
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const data = await requestJson(`/api/topology/demos/${demoId}/load`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      await refreshData();
+      setNotice(
+        data.readiness?.ready
+          ? `Loaded ${data.demo.name} (${data.topology.devices.length} devices, ${data.topology.links.length} links).`
+          : `Loaded ${data.demo.name}. Readiness notes: ${(data.readiness?.issues || []).join(" ")}`,
+      );
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreLinkById(linkId) {
+    if (!linkId) return;
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson(`/api/topology/links/${linkId}/restore`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Link #${linkId} restored${result.restored_incidents?.length ? " and incident verified." : "."}`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const navLink = (path) => `${basePath}${path ? `/${path}` : ""}`;
   const featureContent = activeSection === "topology" ? (
-    <TopologyWorkspace isAdmin={isAdmin} />
-  ) : activeSection === "topology3d" ? (
-    <Suspense fallback={<WorkspaceLoading label="3D topology" />}>
-      <Topology3DView topology={topology} incidents={incidents} />
-    </Suspense>
-  ) : activeSection === "templates" ? (
-    <Suspense fallback={<WorkspaceLoading label="running templates" />}>
-      <TemplatesWorkspace
-        csrfToken={csrfToken}
-        onRefresh={refreshAfterSimulation}
-        onError={setPageError}
-        onNotice={setNotice}
-        onLoadTemplate={(tpl) => {
-          setLoadedTemplate(tpl);
-          navigate(`${basePath}/simulation`);
-        }}
-      />
-    </Suspense>
+    <TopologyWorkspace
+      isAdmin={isAdmin}
+      csrfToken={csrfToken}
+      topology={topology}
+      onTopologyLoaded={async () => {
+        await refreshData();
+      }}
+      onOpenCommandCenter={() => navigate(navLink(""))}
+    />
   ) : activeSection === "simulation" ? (
     <Suspense fallback={<WorkspaceLoading label="packet simulation" />}>
       <PacketSimulationView
         topology={topology}
         csrfToken={csrfToken}
         busy={busy}
-        loadedTemplate={loadedTemplate}
+        isAdmin={isAdmin}
+        simulation={simulation}
         onRefresh={refreshAfterSimulation}
         onError={setPageError}
         onNotice={setNotice}
+        onOpenDemoSelector={() => navigate(navLink("topology"))}
       />
     </Suspense>
   ) : activeSection === "analytics" ? (
@@ -454,6 +496,7 @@ export default function DashboardShell({ role }) {
       role={role}
       dashboard={dashboard}
       topology={topology}
+      demoTopologies={demoTopologies}
       monitoring={monitoring}
       alerts={alerts}
       incidents={incidents}
@@ -462,6 +505,7 @@ export default function DashboardShell({ role }) {
       mlEvaluations={mlEvaluations}
       mlPredictions={mlPredictions}
       networkMetrics={networkMetrics}
+      simulation={simulation}
       busy={busy}
       loading={!dashboard && !pageError}
       activeSection={activeSection}
@@ -474,6 +518,10 @@ export default function DashboardShell({ role }) {
       onRefresh={() => refreshData().catch((error) => setPageError(error.message))}
       onMonitoringAction={monitoringAction}
       onAlertAction={alertAction}
+      onIncidentAction={incidentAction}
+      onLoadDemoTopology={loadDemoTopology}
+      onRestoreLink={restoreLinkById}
+      onAutoResolveChange={updateAutoResolve}
     />
   );
 }

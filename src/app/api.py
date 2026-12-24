@@ -342,6 +342,87 @@ def _topology_version():
     return hashlib.sha256(encoded).hexdigest()
 
 
+ACTIVE_NETWORK_SETTING = "active_network_metadata"
+
+
+def _get_active_network():
+    setting = db.session.get(SystemSetting, ACTIVE_NETWORK_SETTING)
+    if setting and setting.value:
+        try:
+            data = json.loads(setting.value)
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+    device_count = db.session.scalar(select(func.count(NetworkDevice.id))) or 0
+    if device_count == 0:
+        return None
+    version = _topology_version()
+    return {
+        "network_id": f"persisted:{version[:12]}",
+        "template_id": None,
+        "name": "Persisted Network Topology",
+        "network_type": "Simulation Network",
+        "description": "Active persisted topology in FRIDAY AI.",
+        "source": "PERSISTED",
+        "version": version,
+    }
+
+
+def _set_active_network(metadata):
+    setting = db.session.get(SystemSetting, ACTIVE_NETWORK_SETTING)
+    serialized = json.dumps(metadata) if metadata is not None else ""
+    if setting is None:
+        setting = SystemSetting(key=ACTIVE_NETWORK_SETTING, value=serialized)
+        db.session.add(setting)
+    else:
+        setting.value = serialized
+        setting.updated_at = utcnow()
+
+
+def _cancel_active_runs_for_topology_change(reason):
+    manager = current_app.extensions.get("friday_simulation_manager")
+    if manager is not None:
+        manager.shutdown(wait=True, timeout_seconds=3)
+    active_runs = db.session.scalars(
+        select(PacketSimulationRun).where(
+            PacketSimulationRun.status.in_(("QUEUED", "RUNNING", "PAUSED", "STEPPING", "STOPPING"))
+        )
+    ).all()
+    now = utcnow()
+    for run in active_runs:
+        run.status = "CANCELLED"
+        run.error = reason
+        run.completed_at = now
+        packets = db.session.scalars(
+            select(PacketSimulation).where(
+                PacketSimulation.simulation_id == run.simulation_id,
+                PacketSimulation.status.not_in(("DELIVERED", "FAILED", "DROPPED", "CANCELLED")),
+            )
+        ).all()
+        for packet in packets:
+            packet.status = "CANCELLED"
+            packet.drop_reason = "TOPOLOGY_CHANGED"
+            packet.completed_at = now
+    active_incidents = db.session.scalars(
+        select(Incident).where(
+            Incident.status != "INCIDENT_CLOSED",
+            Incident.incident_closed_at.is_(None),
+        )
+    ).all()
+    for incident in active_incidents:
+        incident.status = "INCIDENT_CLOSED"
+        incident.incident_closed_at = now
+        for alert in db.session.scalars(
+            select(Alert).where(
+                Alert.incident_id == incident.id,
+                Alert.status != "RESOLVED",
+            )
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = now
+
+
 def _topology_configuration():
     devices = [
         device.to_dict()
@@ -1320,6 +1401,7 @@ def monitoring_check():
 DEMO_TOPOLOGIES = {
     "basic-office": {
         "name": "Basic Office Network",
+        "network_type": "Redundant Switch LAN",
         "description": "Two hosts with primary and backup office-switch paths.",
         "devices": [
             {"device_id": "office-host-a", "name": "Office Host A", "device_type": "HOST", "ip_address": "192.168.10.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
@@ -1336,6 +1418,7 @@ DEMO_TOPOLOGIES = {
     },
     "redundant": {
         "name": "Redundant Network",
+        "network_type": "Redundant Dual-Router",
         "description": "Primary and backup router paths for automatic link-failure recovery.",
         "devices": [
             {"device_id": "ha", "name": "Host A", "device_type": "HOST", "ip_address": "192.168.1.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.1.1"}}},
@@ -1390,6 +1473,7 @@ DEMO_TOPOLOGIES = {
     },
     "enterprise-office": {
         "name": "Enterprise Office Network",
+        "network_type": "Enterprise Multi-Subnet LAN",
         "description": "Multi-switch enterprise LAN with core routing and a connected server.",
         "devices": [
             {"device_id": "ent-host-a", "name": "Engineering PC", "device_type": "HOST", "ip_address": "10.10.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.10.1"}}},
@@ -1417,6 +1501,7 @@ DEMO_TOPOLOGIES = {
     },
     "college-campus": {
         "name": "College Campus Network",
+        "network_type": "Campus Distribution",
         "description": "Campus departments, library, server, and distribution routing.",
         "devices": [
             {"device_id": "campus-host", "name": "Student PC", "device_type": "HOST", "ip_address": "172.16.10.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.10.1"}}},
@@ -1442,6 +1527,7 @@ DEMO_TOPOLOGIES = {
     },
     "data-center": {
         "name": "Advanced Data Center Network",
+        "network_type": "Spine-Leaf Data Center",
         "description": "Redundant spine-leaf-style data-center topology with application and database servers.",
         "devices": [
             {"device_id": "dc-client", "name": "Data Center Client", "device_type": "HOST", "ip_address": "10.20.0.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.0.1"}}},
@@ -1514,7 +1600,14 @@ def topology_readiness():
 def list_topology_demos():
     return jsonify({
         "demos": [
-            {"id": demo_id, "name": demo["name"], "description": demo["description"]}
+            {
+                "id": demo_id,
+                "name": demo["name"],
+                "network_type": demo.get("network_type", "Simulation Network"),
+                "description": demo["description"],
+                "device_count": len(demo["devices"]),
+                "link_count": len(demo["links"]),
+            }
             for demo_id, demo in DEMO_TOPOLOGIES.items()
         ]
     }), 200
@@ -1530,6 +1623,8 @@ def load_topology_demo(demo_id):
         return jsonify({"error": "Demo topology not found"}), 404
     topology = normalize_topology({"devices": demo["devices"], "links": demo["links"]})
 
+    _cancel_active_runs_for_topology_change("Cancelled when a new topology was loaded.")
+    _cancel_active_runs_for_topology_change("Cancelled when a new topology was imported.")
     db.session.execute(delete(NetworkLink))
     db.session.execute(delete(NetworkDevice))
     db.session.flush()
@@ -1566,6 +1661,19 @@ def load_topology_demo(demo_id):
         )
         for item in topology["links"]
     ])
+    db.session.flush()
+    version = _topology_version()
+    active_network = {
+        "network_id": f"demo:{demo_id}",
+        "template_id": demo_id,
+        "name": demo["name"],
+        "network_type": demo.get("network_type", "Simulation Network"),
+        "description": demo["description"],
+        "source": "DEMO_LIBRARY",
+        "version": version,
+        "loaded_at": utcnow().isoformat(),
+    }
+    _set_active_network(active_network)
     db.session.add(AuditLog(
         actor_id=current_user.id,
         action="LOAD_DEMO_TOPOLOGY",
@@ -1578,10 +1686,18 @@ def load_topology_demo(demo_id):
     _network_engine().refresh()
     readiness = _topology_readiness(_network_engine())
     return jsonify({
-        "demo": {"id": demo_id, "name": demo["name"], "description": demo["description"]},
+        "demo": {
+            "id": demo_id,
+            "name": demo["name"],
+            "network_type": demo.get("network_type", "Simulation Network"),
+            "description": demo["description"],
+        },
+        "active_network": active_network,
         "topology": {
             "devices": [device.to_dict() for device in devices],
             "links": [link.to_dict() for link in db.session.scalars(select(NetworkLink)).all()],
+            "version": version,
+            "active_network": active_network,
         },
         "readiness": readiness,
     }), 200
@@ -1600,6 +1716,7 @@ def import_topology():
     except (ValueError, TypeError) as error:
         return jsonify({"error": str(error)}), 400
 
+    _cancel_active_runs_for_topology_change("Cancelled when a new topology was imported.")
     db.session.execute(delete(NetworkLink))
     db.session.execute(delete(NetworkDevice))
     db.session.flush()
@@ -1636,6 +1753,18 @@ def import_topology():
         )
         for item in topology["links"]
     ])
+    db.session.flush()
+    version = _topology_version()
+    _set_active_network({
+        "network_id": f"import:{version[:12]}",
+        "template_id": None,
+        "name": "Imported Network Topology",
+        "network_type": "Imported Custom Topology",
+        "description": "Topology loaded from JSON.",
+        "source": "IMPORT",
+        "version": version,
+        "loaded_at": utcnow().isoformat(),
+    })
     db.session.add(AuditLog(
         actor_id=current_user.id,
         action="IMPORT_TOPOLOGY",
@@ -1807,11 +1936,18 @@ def run_protocol_simulation():
 
     simulation_id = secrets.token_hex(18)
     packet_id = secrets.token_hex(18)
+    active_network = _get_active_network()
     run = PacketSimulationRun(
         simulation_id=simulation_id,
         owner_id=current_user.id,
         status="COMPLETED",
-        request_data={"mode": "protocol", **payload},
+        request_data={
+            "mode": "protocol",
+            "topology_version": _topology_version(),
+            "network_version": (active_network or {}).get("version") or _topology_version(),
+            "network_id": (active_network or {}).get("network_id"),
+            **payload,
+        },
         started_at=utcnow(),
         completed_at=utcnow(),
         event_sequence=len(result["events"]),
@@ -1905,6 +2041,7 @@ def create_packet_simulation():
 
     simulation_id = secrets.token_hex(18)
     base_seed = random_seed if random_seed is not None else secrets.randbits(32)
+    active_network = _get_active_network()
     request_data = {
         "source_device_id": source_device_id,
         "destination_device_id": destination_device_id,
@@ -1914,6 +2051,9 @@ def create_packet_simulation():
         "count": count,
         "random_seed": base_seed,
         "speed": float(speed),
+        "topology_version": _topology_version(),
+        "network_version": (active_network or {}).get("version") or _topology_version(),
+        "network_id": (active_network or {}).get("network_id"),
     }
 
     if execution_mode == "live":
@@ -2248,8 +2388,20 @@ def simulate_failure():
 
     engine = _network_engine()
     engine.refresh()
-    route_endpoints = _topology_endpoints(engine)
-    original_route = _topology_route(engine)
+    req_source = str(payload.get("source_device_id") or "").strip()
+    req_dest = str(payload.get("destination_device_id") or "").strip()
+    if (
+        req_source
+        and req_dest
+        and req_source != req_dest
+        and engine.graph().has_node(req_source)
+        and engine.graph().has_node(req_dest)
+    ):
+        route_endpoints = (req_source, req_dest)
+        original_route = _route_between(engine, req_source, req_dest)
+    else:
+        route_endpoints = _topology_endpoints(engine)
+        original_route = _topology_route(engine)
 
     first_ns = time.perf_counter_ns()
     observed_at = utcnow()
@@ -2413,6 +2565,7 @@ def simulate_failure():
     if scenario and incident_status == "RECOVERING" and active_route:
         from .network.packet_simulation import PacketConfigurationError, simulate_packet
 
+        incident.recovery_verification_started_ns = time.perf_counter_ns()
         verification_id = secrets.token_hex(18)
         verification_run = PacketSimulationRun(
             simulation_id=verification_id,
@@ -3250,6 +3403,7 @@ def get_topology():
                 for device_id in sorted(engine.graph().nodes)
             ],
             "version": _topology_version(),
+            "active_network": _get_active_network(),
             "history": _topology_history_state(),
         }
     )
@@ -3651,8 +3805,10 @@ def reset_simulation_scenario():
 @api_bp.post("/topology/reset")
 @roles_required("ADMINISTRATOR")
 def reset_topology():
+    _cancel_active_runs_for_topology_change("Cancelled when topology was cleared.")
     db.session.execute(delete(NetworkLink))
     db.session.execute(delete(NetworkDevice))
+    _set_active_network(None)
     db.session.commit()
     _network_engine().refresh()
     current_app.extensions["friday_active_route"] = None
@@ -4122,6 +4278,8 @@ def admin_dashboard():
                 "primary_route": primary["path"] if primary["available"] else None,
                 "active_route": current_app.extensions["friday_active_route"],
                 "available_routes": routes["paths"],
+                "version": _topology_version(),
+                "active_network": _get_active_network(),
             },
             "activity": [alert.to_dict() for alert in alerts],
             "notifications": [alert.to_dict() for alert in alerts],
@@ -4318,8 +4476,3 @@ def analyst_dashboard():
             "recovery_history": [],
         }
     )
-
-
-from .templates_service import register_template_routes
-
-register_template_routes(api_bp, roles_required)

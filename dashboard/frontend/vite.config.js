@@ -1,16 +1,18 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const apiTarget = process.env.VITE_API_TARGET || "http://127.0.0.1:5000";
+
 export default defineConfig({
   plugins: [react()],
   server: {
     host: "127.0.0.1",
-    port: 5174,
+    port: Number(process.env.VITE_PORT || 5174),
     strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:5000",
+      "/api": apiTarget,
       "/socket.io": {
-        target: "http://127.0.0.1:5000",
+        target: apiTarget,
         ws: true,
       },
     },

@@ -1364,3 +1364,71 @@ def test_analyst_cannot_restore_topology_link(client):
     headers = login_as(client, "analyst")
     response = client.post("/api/topology/links/1/restore", headers=headers)
     assert response.status_code == 403
+
+
+def test_topology_replacement_tracks_active_network_and_isolates_runs(app, client):
+    from src.app.models import PacketSimulationRun
+
+    headers = login_as(client, "admin")
+    loaded = client.post("/api/topology/demos/redundant/load", headers=headers)
+    assert loaded.status_code == 200, loaded.json
+    assert loaded.json["active_network"]["network_id"] == "demo:redundant"
+    assert loaded.json["active_network"]["name"] == "Redundant Network"
+    redundant_version = loaded.json["topology"]["version"]
+
+    topo = client.get("/api/topology", headers=headers)
+    assert topo.status_code == 200
+    assert topo.json["active_network"]["network_id"] == "demo:redundant"
+    assert topo.json["version"] == redundant_version
+
+    dash = client.get("/api/admin/dashboard", headers=headers)
+    assert dash.status_code == 200
+    assert dash.json["topology"]["active_network"]["network_id"] == "demo:redundant"
+    assert dash.json["topology"]["version"] == redundant_version
+
+    # Trigger router failure on Router B and verify automatic verification timing
+    failed = client.post(
+        "/api/simulation/failure",
+        headers=headers,
+        json={
+            "scenario": "ROUTER_FAILURE",
+            "component_type": "DEVICE",
+            "component_id": "rb",
+            "source_device_id": "ha",
+            "destination_device_id": "hb",
+        },
+    )
+    assert failed.status_code == 201, failed.json
+    assert failed.json["incident"]["status"] == "RECOVERY_VERIFIED"
+    assert failed.json["incident"]["recovery_verification_ms"] is not None
+    assert failed.json["incident"]["backup_route"] == ["ha", "sa", "ra", "rc", "sb", "hb"]
+
+    # Queue a live simulation run on redundant topology, then switch to college-campus
+    live_run = client.post(
+        "/api/simulation/packets",
+        headers=headers,
+        json={
+            "source_device_id": "ha",
+            "destination_device_id": "hb",
+            "execution_mode": "live",
+            "count": 2,
+        },
+    )
+    assert live_run.status_code == 202, live_run.json
+    old_sim_id = live_run.json["simulation_id"]
+    assert live_run.json["run"]["network_version"] == redundant_version
+    assert live_run.json["run"]["network_id"] == "demo:redundant"
+
+    switched = client.post("/api/topology/demos/college-campus/load", headers=headers)
+    assert switched.status_code == 200, switched.json
+    assert switched.json["active_network"]["network_id"] == "demo:college-campus"
+    assert switched.json["topology"]["version"] != redundant_version
+
+    with app.app_context():
+        old_run = db.session.get(PacketSimulationRun, old_sim_id)
+        assert old_run.status == "CANCELLED"
+        open_incidents = db.session.scalars(
+            select(Incident).where(Incident.incident_closed_at.is_(None))
+        ).all()
+        assert open_incidents == []
+
