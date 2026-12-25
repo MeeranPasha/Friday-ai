@@ -170,3 +170,90 @@ def test_analytics_reports_settings_and_diagnostics(client):
         json={"visualization": {"default_fullscreen": False}},
     )
     assert denied.status_code == 403
+
+
+def test_automatic_device_restoration_and_alert_lifecycle(app, client):
+    from sqlalchemy import select
+    from src.app.extensions import db
+    from src.app.models import Alert, Incident, NetworkDevice
+    from src.app.network.alerts import create_alert_if_unique
+    from src.app.network.recovery import restore_device_and_verify
+
+    csrf = _login(client, "admin", "AdminPassword123!")
+    client.post("/api/topology/demos/hospital-network/load", headers={"X-CSRF-Token": csrf})
+
+    # Test automatic restoration across multiple device types (router, switch, workstation, server, iot)
+    for dev_id in ("hosp-core-a", "hosp-dist-clinical", "hosp-ws-doctor", "hosp-patient-mon", "hosp-srv-emr"):
+        with app.app_context():
+            dev = db.session.scalar(select(NetworkDevice).where(NetworkDevice.device_id == dev_id))
+            dev.status = "FAILURE_CONFIRMED"
+            inc = Incident(
+                affected_component_type="DEVICE",
+                affected_component_id=dev_id,
+                category="DEVICE_OFFLINE",
+                severity="CRITICAL",
+                status="FAILURE_CONFIRMED",
+            )
+            db.session.add(inc)
+            db.session.commit()
+
+        resp = client.post("/api/recovery/auto-restore", headers={"X-CSRF-Token": csrf})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["restored"] == 1
+        assert data["results"][0]["verified"] is True
+        assert data["results"][0]["device"]["status"] == "HEALTHY"
+
+    # Test non-recoverable device retains failure state and creates RECOVERY_FAILED alert
+    with app.app_context():
+        dev = db.session.scalar(select(NetworkDevice).where(NetworkDevice.device_id == "hosp-core-b"))
+        dev.status = "FAILURE_CONFIRMED"
+        dev.properties = {**(dev.properties or {}), "non_recoverable": True, "failure_reason": "Hardware chassis fault"}
+        inc = Incident(
+            affected_component_type="DEVICE",
+            affected_component_id="hosp-core-b",
+            category="DEVICE_OFFLINE",
+            severity="CRITICAL",
+            status="FAILURE_CONFIRMED",
+        )
+        db.session.add(inc)
+        db.session.commit()
+        res = restore_device_and_verify(dev, method="AUTOMATIC")
+        assert res["restored"] is False
+        assert res["verified"] is False
+        assert db.session.get(NetworkDevice, dev.id).status == "FAILURE_CONFIRMED"
+        assert db.session.get(Incident, inc.id).status == "RECOVERY_FAILED"
+
+    # Test alert deduplication, mark-all-read, and clear-resolved
+    with app.app_context():
+        a1, created1 = create_alert_if_unique(
+            category="PACKET_DROPPED",
+            severity="HIGH",
+            title="Packet dropped",
+            description="Queue overflow",
+            affected_component="hosp-core-a",
+            recommended_action="Check link",
+        )
+        a2, created2 = create_alert_if_unique(
+            category="PACKET_DROPPED",
+            severity="HIGH",
+            title="Packet dropped",
+            description="Queue overflow",
+            affected_component="hosp-core-a",
+            recommended_action="Check link",
+        )
+        db.session.commit()
+        assert created1 is True
+        assert created2 is False
+        assert a1.id == a2.id
+
+    mark_resp = client.post("/api/alerts/mark-all-read", headers={"X-CSRF-Token": csrf})
+    assert mark_resp.status_code == 200
+    assert mark_resp.get_json()["acknowledged"] >= 1
+
+    alerts_list = client.get("/api/alerts").get_json()["alerts"]
+    if alerts_list:
+        client.post(f"/api/alerts/{alerts_list[0]['id']}/resolve", headers={"X-CSRF-Token": csrf})
+        clear_resp = client.post("/api/alerts/clear-resolved", headers={"X-CSRF-Token": csrf})
+        assert clear_resp.status_code == 200
+        assert clear_resp.get_json()["cleared"] >= 1

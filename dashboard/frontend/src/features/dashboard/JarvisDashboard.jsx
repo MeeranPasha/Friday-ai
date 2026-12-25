@@ -230,7 +230,7 @@ function Logo() {
   );
 }
 
-function Header({ active, onNav, onMenu, alerts, unread, onRead, onOpenAlert, user, role, onLogout, onOpenVisualSettings }) {
+function Header({ active, onNav, onMenu, alerts, unread, onRead, onClearResolved, networkName, onOpenAlert, user, role, onLogout, onOpenVisualSettings }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
   useEffect(() => {
@@ -275,19 +275,28 @@ function Header({ active, onNav, onMenu, alerts, unread, onRead, onOpenAlert, us
           </button>
           {open && (
             <div className="panel notif">
-              <header className="pt"><h2>NOTIFICATIONS</h2><span className="sim-tag">PERSISTED</span></header>
+              <header className="pt"><h2>NOTIFICATIONS</h2><span className="sim-tag">{unread} UNREAD</span></header>
               <ul>
                 {alerts.length === 0 ? (
                   <li className="empty">No persisted alerts recorded.</li>
-                ) : alerts.slice(0, 6).map((a) => (
-                  <li key={a.id} onClick={() => { setOpen(false); onOpenAlert(a); }}>
+                ) : alerts.slice(0, 8).map((a) => (
+                  <li key={a.id} className={a.status === "OPEN" ? "unread" : ""} onClick={() => { setOpen(false); onOpenAlert(a); }}>
                     <i className="dot" style={{ background: SEV[a.sev].c, color: SEV[a.sev].c }} />
-                    <div><b>{a.event}</b><span>{a.src} → {a.dst}</span></div>
+                    <div>
+                      <b>{a.sev} · {a.event}</b>
+                      <span>{a.src} · {a.dst}{networkName ? ` · ${networkName}` : ""}</span>
+                      <small style={{ color: "var(--mut)", display: "block" }}>{a.desc}</small>
+                    </div>
                     <span>{fmtTime(a.time)}</span>
                   </li>
                 ))}
               </ul>
-              <div className="nf"><span>PERSISTED APP ALERTS</span><button type="button" className="link-btn" onClick={onRead}>MARK ALL READ</button></div>
+              <div className="nf">
+                <button type="button" className="link-btn" onClick={onRead}>MARK ALL READ</button>
+                {onClearResolved && (
+                  <button type="button" className="link-btn" onClick={onClearResolved}>CLEAR RESOLVED</button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -646,6 +655,8 @@ export default function App({
   onRefresh,
   onMonitoringAction,
   onAlertAction,
+  onMarkAllAlertsRead,
+  onClearResolvedAlerts,
   onIncidentAction,
   onLoadDemoTopology,
   onRestoreLink,
@@ -710,8 +721,8 @@ export default function App({
   })), [backendAlerts]);
 
   const unread = useMemo(
-    () => alerts.filter((a) => a.id > lastRead && (a.sev === "CRITICAL" || a.sev === "HIGH")).length,
-    [alerts, lastRead],
+    () => alerts.filter((a) => a.status === "OPEN").length,
+    [alerts],
   );
 
   const onSide = useCallback((item) => {
@@ -774,7 +785,9 @@ export default function App({
         onMenu={() => setDrawer(true)}
         alerts={alerts}
         unread={unread}
-        onRead={markRead}
+        onRead={onMarkAllAlertsRead || markRead}
+        onClearResolved={onClearResolvedAlerts}
+        networkName={activeNet?.name}
         onOpenAlert={openAlert}
         user={user}
         role={role}

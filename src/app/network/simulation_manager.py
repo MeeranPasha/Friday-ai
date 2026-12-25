@@ -11,6 +11,7 @@ from ..models import (
     PacketSimulationRun,
     utcnow,
 )
+from .alerts import create_alert_if_unique
 from .packet_simulation import iter_packet_events, LinkScheduler
 
 
@@ -213,6 +214,29 @@ class PacketSimulationManager:
         if event["status"] in TERMINAL_PACKET_STATES:
             packet.completed_at = utcnow()
             packet.drop_reason = details.get("drop_reason")
+            if event["event_type"] == "PACKET_DROPPED":
+                create_alert_if_unique(
+                    category="PACKET_DROPPED",
+                    severity="HIGH",
+                    title=f"Packet dropped ({details.get('drop_reason') or 'QUEUE_OR_LOSS'})",
+                    description=event["message"],
+                    affected_component=event["device_id"] or packet.source_device_id,
+                    recommended_action="Inspect link congestion, packet loss, and device health.",
+                )
+            elif event["event_type"] == "PACKET_FAILED" and details.get("drop_reason") in {
+                "NO_ROUTE",
+                "DESTINATION_UNREACHABLE",
+                "DEVICE_UNAVAILABLE",
+                "LINK_DOWN",
+            }:
+                create_alert_if_unique(
+                    category="CONNECTIVITY_LOSS",
+                    severity="CRITICAL",
+                    title=f"Connectivity loss ({details.get('drop_reason')})",
+                    description=event["message"],
+                    affected_component=event["device_id"] or packet.destination_device_id,
+                    recommended_action="Verify device/link health and restore connectivity.",
+                )
         db.session.commit()
 
         payload = {

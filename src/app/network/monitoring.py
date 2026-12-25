@@ -13,7 +13,9 @@ from ..models import (
     utcnow,
 )
 from sqlalchemy import or_, select
+from .alerts import create_alert_if_unique
 from .engine import NetworkEngine
+from .recovery import auto_device_restore_enabled, restore_device_and_verify
 from .state import (
     auto_resolve_enabled,
     emit_network_event,
@@ -42,6 +44,7 @@ class MonitoringService:
         self._lock = threading.Lock()
         self._consecutive_failures = {}
         self._first_failure_observed = {}
+        self._auto_restore_attempted = set()
         self.last_check_at = None
         self.last_error = None
 
@@ -143,6 +146,8 @@ class MonitoringService:
                     route_endpoints,
                 )
             self._advance_recoveries()
+            if auto_device_restore_enabled():
+                self._attempt_automatic_device_restorations()
             self.last_check_at = observations[-1].observed_at.isoformat() if observations else None
             self.last_error = None
             emit_network_health_if_changed()
@@ -315,17 +320,15 @@ class MonitoringService:
         incident.alert_created_ns = alert_created_ns
         incident.alert_created_at = utcnow()
         incident.alert_generation_ms = (alert_created_ns - confirmed_ns) / 1_000_000
-        db.session.add(
-            Alert(
-                incident_id=incident.id,
-                category=category,
-                severity="CRITICAL",
-                title=f"{category.replace('_', ' ').title()} detected",
-                description=f"{component_type.title()} {component_id} was confirmed failed by monitoring.",
-                affected_component=component_id,
-                recommended_action="Investigate the affected component and verify the simulated active route.",
-                status="OPEN",
-            )
+        create_alert_if_unique(
+            category=category,
+            severity="CRITICAL",
+            title=f"{category.replace('_', ' ').title()} detected",
+            description=f"{component_type.title()} {component_id} was confirmed failed by monitoring.",
+            affected_component=component_id,
+            recommended_action="Investigate the affected component and verify the simulated active route.",
+            incident_id=incident.id,
+            emit_event=False,
         )
         db.session.add(
             AuditLog(
@@ -503,6 +506,29 @@ class MonitoringService:
                 )
         else:
             db.session.commit()
+
+    def _attempt_automatic_device_restorations(self):
+        failed_device_incidents = db.session.scalars(
+            select(Incident).where(
+                Incident.affected_component_type == "DEVICE",
+                Incident.status.in_(("FAILURE_CONFIRMED", "ALERT_GENERATED", "RECOVERING")),
+                Incident.incident_closed_at.is_(None),
+            )
+        ).all()
+        for incident in failed_device_incidents:
+            if incident.id in self._auto_restore_attempted:
+                continue
+            self._auto_restore_attempted.add(incident.id)
+            device = db.session.scalar(
+                select(NetworkDevice).where(NetworkDevice.device_id == incident.affected_component_id)
+            )
+            if device is None:
+                continue
+            restore_device_and_verify(
+                device,
+                method="AUTOMATIC",
+                incident=incident,
+            )
 
     def _run(self):
         while not self._stop_event.is_set():

@@ -218,6 +218,58 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  async function markAllAlertsRead() {
+    setBusy(true);
+    setPageError("");
+    try {
+      const result = await requestJson("/api/alerts/mark-all-read", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Marked ${result.acknowledged || 0} alert(s) as read.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearResolvedAlerts() {
+    setBusy(true);
+    setPageError("");
+    try {
+      const result = await requestJson("/api/alerts/clear-resolved", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Cleared ${result.cleared || 0} resolved alert(s).`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function triggerAutoRestore() {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson("/api/recovery/auto-restore", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Automatic restoration attempted: ${result.restored} restored, ${result.failed} failed.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function alertAction(alertId, action) {
     setBusy(true);
     setPageError("");
@@ -564,6 +616,7 @@ export default function DashboardShell({ role }) {
       onIncidentAction={incidentAction}
       onRestoreLink={restoreIncidentLink}
       onRestoreDevice={restoreDeviceById}
+      onAutoRestore={triggerAutoRestore}
       dataLoaded={Boolean(dashboard)}
       dataUnavailable={Boolean(pageError)}
     />
@@ -618,6 +671,8 @@ export default function DashboardShell({ role }) {
       onRefresh={() => refreshData().catch((error) => setPageError(error.message))}
       onMonitoringAction={monitoringAction}
       onAlertAction={alertAction}
+      onMarkAllAlertsRead={markAllAlertsRead}
+      onClearResolvedAlerts={clearResolvedAlerts}
       onIncidentAction={incidentAction}
       onLoadDemoTopology={loadDemoTopology}
       onRestoreLink={restoreLinkById}
@@ -855,6 +910,7 @@ function RecoveryView({
   onIncidentAction,
   onRestoreLink,
   onRestoreDevice,
+  onAutoRestore,
   dataLoaded,
   dataUnavailable,
 }) {
@@ -936,6 +992,13 @@ function RecoveryView({
           onAction={onMonitoringAction}
           isAdmin={isAdmin}
         />
+        {failedDevices.length > 0 && onAutoRestore && (
+          <div className="record-actions" style={{ marginTop: 10 }}>
+            <button type="button" disabled={busy} onClick={onAutoRestore}>
+              Run Automatic Device Restoration ({failedDevices.length})
+            </button>
+          </div>
+        )}
         {isAdmin && (
           <div className="settings-toggle recovery-auto-resolve">
             <div>

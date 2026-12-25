@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { NetworkCommandMap, normalizeTopologyFor3D } from "./NetworkCommandMap";
 
@@ -55,5 +55,16 @@ describe("NetworkCommandMap", () => {
   it("renders an honest empty state when no topology is selected", () => {
     render(<NetworkCommandMap topology={{ devices: [], links: [] }} />);
     expect(screen.getByText("No active network topology selected")).toBeTruthy();
+  });
+
+  it("toggles immersive fullscreen mode cleanly", () => {
+    const { container } = render(<NetworkCommandMap topology={{ devices: [], links: [] }} />);
+    const enterBtn = screen.getByRole("button", { name: /Enter fullscreen Command Map/i });
+    expect(enterBtn.className).toContain("cbtn-pill");
+    fireEvent.click(enterBtn);
+    expect(container.querySelector("#sec-map").className).toContain("map-panel--fullscreen");
+    const exitBtn = screen.getByRole("button", { name: /Exit fullscreen Command Map/i });
+    fireEvent.click(exitBtn);
+    expect(container.querySelector("#sec-map").className).not.toContain("map-panel--fullscreen");
   });
 });

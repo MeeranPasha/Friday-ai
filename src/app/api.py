@@ -3151,6 +3151,53 @@ def resolve_alert(alert_id):
     return jsonify({"alert": alert.to_dict()})
 
 
+@api_bp.post("/alerts/mark-all-read")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def mark_all_alerts_read():
+    now = utcnow()
+    open_alerts = db.session.scalars(
+        select(Alert).where(Alert.status == "OPEN")
+    ).all()
+    for alert in open_alerts:
+        alert.status = "ACKNOWLEDGED"
+        alert.acknowledged_at = now
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="MARK_ALL_ALERTS_READ",
+            target_type="ALERT",
+            target_id="ALL",
+            details=f"Acknowledged {len(open_alerts)} open alerts",
+        )
+    )
+    db.session.commit()
+    emit_network_event("security.alert.updated", "ALERT", "ALL", {"acknowledged": len(open_alerts)})
+    return jsonify({"acknowledged": len(open_alerts)}), 200
+
+
+@api_bp.post("/alerts/clear-resolved")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def clear_resolved_alerts():
+    resolved = db.session.scalars(
+        select(Alert).where(Alert.status == "RESOLVED")
+    ).all()
+    count = len(resolved)
+    if count:
+        db.session.execute(delete(Alert).where(Alert.status == "RESOLVED"))
+        db.session.add(
+            AuditLog(
+                actor_id=current_user.id,
+                action="CLEAR_RESOLVED_ALERTS",
+                target_type="ALERT",
+                target_id="RESOLVED",
+                details=f"Cleared {count} resolved alerts",
+            )
+        )
+        db.session.commit()
+        emit_network_event("security.alert.updated", "ALERT", "CLEARED", {"cleared": count})
+    return jsonify({"cleared": count}), 200
+
+
 @api_bp.get("/recovery/metrics")
 @roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
 def recovery_metrics():
@@ -4381,72 +4428,43 @@ def list_simulation_runs():
 @api_bp.post("/topology/devices/<int:device_database_id>/restore")
 @roles_required("ADMINISTRATOR")
 def restore_topology_device(device_database_id):
+    from .network.recovery import restore_device_and_verify
+
     device = db.session.get(NetworkDevice, device_database_id)
     if device is None:
         return jsonify({"error": "Device not found"}), 404
 
-    device.status = "HEALTHY"
-    connected_links = db.session.scalars(
-        select(NetworkLink).where(
-            or_(
-                NetworkLink.source_id == device.device_id,
-                NetworkLink.target_id == device.device_id,
-            )
-        )
-    ).all()
-    for link in connected_links:
-        link.status = "HEALTHY"
-        link.administrative_state = "UP"
-
-    db.session.commit()
-    engine = _network_engine()
-    engine.refresh()
-    current_app.extensions["friday_active_route"] = None
-
-    restored_incidents = []
-    open_incidents = db.session.scalars(
-        select(Incident).where(
-            Incident.affected_component_type == "DEVICE",
-            Incident.affected_component_id == device.device_id,
-            Incident.status != "INCIDENT_CLOSED",
-        )
-    ).all()
-    now = utcnow()
-    for incident in open_incidents:
-        incident.status = "RECOVERY_VERIFIED"
-        incident.recovery_verified_ns = time.monotonic_ns()
-        if incident.recovery_started_ns:
-            incident.total_recovery_ms = round(
-                (incident.recovery_verified_ns - incident.recovery_started_ns) / 1_000_000,
-                3,
-            )
-        db.session.add(RecoveryVerification(
-            incident_id=incident.id,
-            check_number=1,
-            successful=True,
-            details=f"Manual administrator restoration verified for device {device.device_id}.",
-            verified_at=now,
-        ))
-        resolve_incident(incident, method="MANUAL", note=f"Device {device.device_id} manually restored.", resolved_by_id=current_user.id)
-        for alert in db.session.scalars(
-            select(Alert).where(Alert.incident_id == incident.id, Alert.status != "RESOLVED")
-        ).all():
-            alert.status = "RESOLVED"
-            alert.resolved_at = now
-        restored_incidents.append(incident.to_dict())
-
-    db.session.add(AuditLog(
+    result = restore_device_and_verify(
+        device,
+        method="MANUAL",
         actor_id=current_user.id,
-        action="RESTORE_TOPOLOGY_DEVICE",
-        target_type="NETWORK_DEVICE",
-        target_id=device.device_id,
-        details=f"Restored device {device.device_id} and {len(connected_links)} connected links",
-    ))
-    db.session.commit()
+    )
+    status_code = 200 if result["restored"] else 409
+    return jsonify(result), status_code
+
+
+@api_bp.post("/recovery/auto-restore")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def trigger_automatic_device_restoration():
+    from .network.recovery import restore_device_and_verify
+
+    failed_devices = db.session.scalars(
+        select(NetworkDevice).where(NetworkDevice.status.in_(FAILED_COMPONENT_STATES))
+    ).all()
+    results = []
+    for device in failed_devices:
+        results.append(
+            restore_device_and_verify(
+                device,
+                method="AUTOMATIC",
+                actor_id=current_user.id,
+            )
+        )
     return jsonify({
-        "device": device.to_dict(),
-        "restored_links": [link.to_dict() for link in connected_links],
-        "restored_incidents": restored_incidents,
+        "attempted": len(results),
+        "restored": sum(1 for r in results if r["restored"]),
+        "failed": sum(1 for r in results if not r["restored"]),
+        "results": results,
     }), 200
 
 

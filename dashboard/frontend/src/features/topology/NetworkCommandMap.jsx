@@ -1270,7 +1270,7 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
           <span className="sim-tag">{NODES.length} DEVICES · {LINKS.length} LINKS</span>
           <button
             type="button"
-            className={`cbtn${isFullscreen ? " on" : ""}`}
+            className={`cbtn-pill${isFullscreen ? " on" : ""}`}
             onClick={toggleFullscreen}
             aria-label={isFullscreen ? "Exit fullscreen Command Map" : "Enter fullscreen Command Map"}
           >
@@ -1333,7 +1333,7 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
             />
           </label>
           {isFullscreen && (
-            <button type="button" className="cbtn danger" onClick={toggleFullscreen} aria-label="Exit fullscreen">
+            <button type="button" className="cbtn-pill danger" onClick={toggleFullscreen} aria-label="Exit fullscreen">
               Exit
             </button>
           )}

@@ -555,3 +555,57 @@ position:relative;min-height:100vh;color:var(--txt);font-family:var(--body);font
   font-size: 13px;
   color: #e2f5ff;
 }
+
+/* === Immersive Mode Button & Notification Readability Fixes === */
+:where(.fr-app) .cbtn-pill {
+  width: auto;
+  min-height: 30px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  background: rgba(4, 14, 28, 0.85);
+  color: var(--cyan);
+  border-radius: 8px;
+  font: 600 10.5px var(--mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+
+:where(.fr-app) .cbtn-pill:hover {
+  background: rgba(34, 230, 255, 0.16);
+  border-color: var(--cyan);
+}
+
+:where(.fr-app) .cbtn-pill.on {
+  background: rgba(34, 230, 255, 0.24);
+  box-shadow: 0 0 14px rgba(34, 230, 255, 0.35);
+}
+
+:where(.fr-app) .cbtn-pill.danger {
+  border-color: rgba(255, 59, 78, 0.65);
+  color: #ff8e99;
+  background: rgba(48, 10, 18, 0.85);
+}
+
+:where(.fr-app) #sec-map > .pt {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+:where(.fr-app) #sec-map > .pt .pt-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:where(.fr-app) .notif li.unread {
+  background: rgba(34, 230, 255, 0.06);
+  border-left: 2px solid var(--cyan);
+}
