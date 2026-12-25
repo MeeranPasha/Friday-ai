@@ -89,6 +89,8 @@ def _topology_endpoints(engine):
         "HOST", "LAPTOP", "WORKSTATION", "SERVER", "FILE_SERVER",
         "WEB_SERVER", "DNS_SERVER", "DHCP_SERVER", "DATABASE_SERVER",
         "APPLICATION_SERVER", "IP_PHONE", "PRINTER", "CAMERA",
+        "IOT_DEVICE", "WIRELESS_LAPTOP", "SMARTPHONE", "TABLET",
+        "NAS", "DATACENTRE",
     }
     endpoint_candidates = sorted(
         device_id
@@ -173,6 +175,8 @@ def _topology_readiness(engine):
         "HOST", "LAPTOP", "WORKSTATION", "SERVER", "FILE_SERVER",
         "WEB_SERVER", "DNS_SERVER", "DHCP_SERVER", "DATABASE_SERVER",
         "APPLICATION_SERVER", "IP_PHONE", "PRINTER", "CAMERA",
+        "IOT_DEVICE", "WIRELESS_LAPTOP", "SMARTPHONE", "TABLET",
+        "NAS", "DATACENTRE",
     }
     endpoint_devices = [
         device for device in devices
@@ -1398,195 +1402,7 @@ def monitoring_check():
     return jsonify({"observations": observations}), 200
 
 
-DEMO_TOPOLOGIES = {
-    "basic-office": {
-        "name": "Basic Office Network",
-        "network_type": "Redundant Switch LAN",
-        "description": "Two hosts with primary and backup office-switch paths.",
-        "devices": [
-            {"device_id": "office-host-a", "name": "Office Host A", "device_type": "HOST", "ip_address": "192.168.10.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
-            {"device_id": "office-switch", "name": "Office Switch", "device_type": "SWITCH", "ip_address": "192.168.10.1/24"},
-            {"device_id": "office-switch-backup", "name": "Backup Office Switch", "device_type": "SWITCH", "ip_address": "192.168.10.2/24"},
-            {"device_id": "office-host-b", "name": "Office Host B", "device_type": "HOST", "ip_address": "192.168.10.20/24", "properties": {"ip_configuration": {"default_gateway": "192.168.10.1"}}},
-        ],
-        "links": [
-            {"source": "office-host-a", "target": "office-switch", "weight": 1},
-            {"source": "office-switch", "target": "office-host-b", "weight": 1},
-            {"source": "office-host-a", "target": "office-switch-backup", "weight": 10},
-            {"source": "office-switch-backup", "target": "office-host-b", "weight": 10},
-        ],
-    },
-    "redundant": {
-        "name": "Redundant Network",
-        "network_type": "Redundant Dual-Router",
-        "description": "Primary and backup router paths for automatic link-failure recovery.",
-        "devices": [
-            {"device_id": "ha", "name": "Host A", "device_type": "HOST", "ip_address": "192.168.1.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.1.1"}}},
-            {"device_id": "sa", "name": "Switch A", "device_type": "SWITCH", "ip_address": "192.168.1.2/24"},
-            {"device_id": "ra", "name": "Router A", "device_type": "ROUTER", "ip_address": "192.168.1.1/24", "properties": {
-                "interfaces": [
-                    {"name": "LAN", "ip_address": "192.168.1.1/24"},
-                    {"name": "Gi0-1", "ip_address": "10.0.12.1/30"},
-                    {"name": "Gi0-2", "ip_address": "10.0.13.1/30"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rb", "metric": 10},
-                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "rc", "metric": 20},
-                    {"destination_cidr": "10.0.23.0/30", "next_hop_device_id": "rc", "metric": 20},
-                ],
-            }},
-            {"device_id": "rb", "name": "Router B", "device_type": "ROUTER", "ip_address": "192.168.2.1/24", "properties": {
-                "interfaces": [
-                    {"name": "LAN", "ip_address": "192.168.2.1/24"},
-                    {"name": "Gi0-1", "ip_address": "10.0.12.2/30"},
-                    {"name": "Gi0-2", "ip_address": "10.0.23.2/30"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "ra", "metric": 10},
-                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "rc", "metric": 20},
-                    {"destination_cidr": "10.0.13.0/30", "next_hop_device_id": "rc", "metric": 20},
-                ],
-            }},
-            {"device_id": "rc", "name": "Router C", "device_type": "ROUTER", "ip_address": "10.0.13.2/30", "properties": {
-                "interfaces": [
-                    {"name": "Gi0-1", "ip_address": "10.0.13.2/30"},
-                    {"name": "Gi0-2", "ip_address": "10.0.23.1/30"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "192.168.1.0/24", "next_hop_device_id": "ra", "metric": 10},
-                    {"destination_cidr": "192.168.2.0/24", "next_hop_device_id": "sb", "metric": 10},
-                ],
-            }},
-            {"device_id": "sb", "name": "Switch B", "device_type": "SWITCH", "ip_address": "192.168.2.2/24"},
-            {"device_id": "hb", "name": "Host B", "device_type": "HOST", "ip_address": "192.168.2.10/24", "properties": {"ip_configuration": {"default_gateway": "192.168.2.1"}}},
-        ],
-        "links": [
-            {"source": "ha", "target": "sa"},
-            {"source": "sa", "target": "ra"},
-            {"source": "ra", "target": "rb"},
-            {"source": "ra", "target": "rc"},
-            {"source": "rc", "target": "rb"},
-            {"source": "rc", "target": "sb"},
-            {"source": "rb", "target": "sb"},
-            {"source": "sb", "target": "hb"},
-        ],
-    },
-    "enterprise-office": {
-        "name": "Enterprise Office Network",
-        "network_type": "Enterprise Multi-Subnet LAN",
-        "description": "Multi-switch enterprise LAN with core routing and a connected server.",
-        "devices": [
-            {"device_id": "ent-host-a", "name": "Engineering PC", "device_type": "HOST", "ip_address": "10.10.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.10.1"}}},
-            {"device_id": "ent-sw-eng", "name": "Engineering Switch", "device_type": "SWITCH", "ip_address": "10.10.10.2/24"},
-            {"device_id": "ent-host-b", "name": "Finance PC", "device_type": "HOST", "ip_address": "10.10.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.20.1"}}},
-            {"device_id": "ent-sw-fin", "name": "Finance Switch", "device_type": "SWITCH", "ip_address": "10.10.20.2/24"},
-            {"device_id": "ent-core", "name": "Enterprise Core", "device_type": "CORE_ROUTER", "ip_address": "10.10.10.1/24", "properties": {
-                "interfaces": [
-                    {"name": "Gi0-10", "ip_address": "10.10.10.1/24"},
-                    {"name": "Gi0-20", "ip_address": "10.10.20.1/24"},
-                    {"name": "Gi0-30", "ip_address": "10.10.30.1/24"},
-                ],
-            }},
-            {"device_id": "ent-server", "name": "Enterprise Server", "device_type": "SERVER", "ip_address": "10.10.30.10/24", "properties": {"ip_configuration": {"default_gateway": "10.10.30.1"}}},
-            {"device_id": "ent-sw-server", "name": "Server Switch", "device_type": "SWITCH", "ip_address": "10.10.30.2/24"},
-        ],
-        "links": [
-            {"source": "ent-host-a", "target": "ent-sw-eng"},
-            {"source": "ent-sw-eng", "target": "ent-core"},
-            {"source": "ent-host-b", "target": "ent-sw-fin"},
-            {"source": "ent-sw-fin", "target": "ent-core"},
-            {"source": "ent-core", "target": "ent-sw-server"},
-            {"source": "ent-sw-server", "target": "ent-server"},
-        ],
-    },
-    "college-campus": {
-        "name": "College Campus Network",
-        "network_type": "Campus Distribution",
-        "description": "Campus departments, library, server, and distribution routing.",
-        "devices": [
-            {"device_id": "campus-host", "name": "Student PC", "device_type": "HOST", "ip_address": "172.16.10.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.10.1"}}},
-            {"device_id": "campus-lib", "name": "Library PC", "device_type": "HOST", "ip_address": "172.16.20.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.20.1"}}},
-            {"device_id": "campus-server", "name": "Campus Server", "device_type": "SERVER", "ip_address": "172.16.30.10/24", "properties": {"ip_configuration": {"default_gateway": "172.16.30.1"}}},
-            {"device_id": "campus-sw-a", "name": "Student Switch", "device_type": "SWITCH", "ip_address": "172.16.10.2/24"},
-            {"device_id": "campus-sw-b", "name": "Library Switch", "device_type": "SWITCH", "ip_address": "172.16.20.2/24"},
-            {"device_id": "campus-dist", "name": "Campus Distribution", "device_type": "L3_SWITCH", "ip_address": "172.16.10.1/24", "properties": {
-                "interfaces": [
-                    {"name": "Vlan10", "ip_address": "172.16.10.1/24"},
-                    {"name": "Vlan20", "ip_address": "172.16.20.1/24"},
-                    {"name": "Vlan30", "ip_address": "172.16.30.1/24"},
-                ],
-            }},
-        ],
-        "links": [
-            {"source": "campus-host", "target": "campus-sw-a"},
-            {"source": "campus-sw-a", "target": "campus-dist"},
-            {"source": "campus-lib", "target": "campus-sw-b"},
-            {"source": "campus-sw-b", "target": "campus-dist"},
-            {"source": "campus-dist", "target": "campus-server"},
-        ],
-    },
-    "data-center": {
-        "name": "Advanced Data Center Network",
-        "network_type": "Spine-Leaf Data Center",
-        "description": "Redundant spine-leaf-style data-center topology with application and database servers.",
-        "devices": [
-            {"device_id": "dc-client", "name": "Data Center Client", "device_type": "HOST", "ip_address": "10.20.0.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.0.1"}}},
-            {"device_id": "dc-edge", "name": "Edge Router", "device_type": "EDGE_ROUTER", "ip_address": "10.20.0.1/24", "properties": {
-                "interfaces": [
-                    {"name": "Gi0-0", "ip_address": "10.20.0.1/24"},
-                    {"name": "Gi0-1", "ip_address": "10.20.1.1/24"},
-                    {"name": "Gi0-2", "ip_address": "10.20.2.1/24"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "10.20.10.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
-                    {"destination_cidr": "10.20.10.0/24", "next_hop_device_id": "dc-spine-b", "metric": 20},
-                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
-                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-spine-b", "metric": 20},
-                ],
-            }},
-            {"device_id": "dc-spine-a", "name": "Spine A", "device_type": "CORE_SWITCH", "ip_address": "10.20.1.2/24", "properties": {
-                "interfaces": [
-                    {"name": "Gi0-1", "ip_address": "10.20.1.2/24"},
-                    {"name": "Gi0-10", "ip_address": "10.20.10.2/24"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-edge", "metric": 10},
-                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-leaf", "metric": 10},
-                ],
-            }},
-            {"device_id": "dc-spine-b", "name": "Spine B", "device_type": "CORE_SWITCH", "ip_address": "10.20.2.2/24", "properties": {
-                "interfaces": [
-                    {"name": "Gi0-1", "ip_address": "10.20.2.2/24"},
-                    {"name": "Gi0-10", "ip_address": "10.20.10.3/24"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-edge", "metric": 10},
-                    {"destination_cidr": "10.20.20.0/24", "next_hop_device_id": "dc-leaf", "metric": 10},
-                ],
-            }},
-            {"device_id": "dc-app", "name": "Application Server", "device_type": "SERVER", "ip_address": "10.20.10.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.10.1"}}},
-            {"device_id": "dc-db", "name": "Database Server", "device_type": "SERVER", "ip_address": "10.20.20.10/24", "properties": {"ip_configuration": {"default_gateway": "10.20.20.1"}}},
-            {"device_id": "dc-leaf", "name": "Server Leaf", "device_type": "L3_SWITCH", "ip_address": "10.20.10.1/24", "properties": {
-                "interfaces": [
-                    {"name": "Vlan10", "ip_address": "10.20.10.1/24"},
-                    {"name": "Vlan20", "ip_address": "10.20.20.1/24"},
-                ],
-                "static_routes": [
-                    {"destination_cidr": "10.20.0.0/24", "next_hop_device_id": "dc-spine-a", "metric": 10},
-                ],
-            }},
-        ],
-        "links": [
-            {"source": "dc-client", "target": "dc-edge"},
-            {"source": "dc-edge", "target": "dc-spine-a"},
-            {"source": "dc-edge", "target": "dc-spine-b"},
-            {"source": "dc-spine-a", "target": "dc-leaf"},
-            {"source": "dc-spine-b", "target": "dc-leaf"},
-            {"source": "dc-leaf", "target": "dc-app"},
-            {"source": "dc-leaf", "target": "dc-db"},
-        ],
-    },
-}
+from .network.demo_topologies import DEMO_TOPOLOGIES
 
 
 @api_bp.get("/topology/readiness")
@@ -1890,9 +1706,9 @@ def control_packet_simulation(simulation_id, action):
         if (
             not isinstance(speed, (int, float))
             or isinstance(speed, bool)
-            or not 0.25 <= speed <= 4
+            or not 0.01 <= speed <= 4
         ):
-            return jsonify({"error": "speed must be a number from 0.25 to 4."}), 400
+            return jsonify({"error": "speed must be a number from 0.01 to 4."}), 400
     manager = current_app.extensions["friday_simulation_manager"]
     if not manager.control(simulation_id, action, speed):
         return jsonify({"error": f"Simulation cannot perform {action} in its current state."}), 409
@@ -2034,8 +1850,8 @@ def create_packet_simulation():
         or not 0 <= random_seed <= 4294967295
     ):
         return jsonify({"error": "random_seed must be an integer from 0 to 4294967295."}), 400
-    if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not 0.25 <= speed <= 4:
-        return jsonify({"error": "speed must be a number from 0.25 to 4."}), 400
+    if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not 0.01 <= speed <= 4:
+        return jsonify({"error": "speed must be a number from 0.01 to 4."}), 400
     if execution_mode == "live" and count > 20:
         return jsonify({"error": "Live simulations are limited to 20 packets per run."}), 400
 
@@ -2965,6 +2781,7 @@ def analytics_trends():
     except ValueError:
         return jsonify({"error": "Days must be an integer"}), 400
     simulation_id = str(request.args.get("simulation_id", "")).strip() or None
+    network_id = str(request.args.get("network_id", "")).strip() or None
     source_device = str(request.args.get("source", "")).strip() or None
     destination_device = str(request.args.get("destination", "")).strip() or None
     protocol = str(request.args.get("protocol", "")).strip().upper() or None
@@ -3008,6 +2825,13 @@ def analytics_trends():
     packet_query = packet_query.where(PacketSimulation.started_at >= cutoff)
     if simulation_id:
         packet_query = packet_query.where(PacketSimulation.simulation_id == simulation_id)
+    if network_id:
+        matching_runs = [
+            r.simulation_id
+            for r in db.session.scalars(select(PacketSimulationRun)).all()
+            if (r.request_data or {}).get("network_id") == network_id
+        ]
+        packet_query = packet_query.where(PacketSimulation.simulation_id.in_(matching_runs or ["__none__"]))
     if source_device:
         packet_query = packet_query.where(PacketSimulation.source_device_id == source_device)
     if destination_device:
@@ -3075,11 +2899,42 @@ def analytics_trends():
         if event.event_type in {"CONGESTION_DETECTED", "PACKET_DROPPED", "PACKET_QUEUED"}:
             congestion_history.append(event.to_dict())
 
+    devices_all = db.session.scalars(select(NetworkDevice)).all()
+    links_all = db.session.scalars(select(NetworkLink)).all()
+    runs_all = db.session.scalars(
+        select(PacketSimulationRun).where(PacketSimulationRun.created_at >= cutoff).order_by(PacketSimulationRun.created_at.desc())
+    ).all()
+    if network_id:
+        runs_all = [r for r in runs_all if (r.request_data or {}).get("network_id") == network_id]
+
+    device_health_dist = {}
+    for d in devices_all:
+        device_health_dist[d.status] = device_health_dist.get(d.status, 0) + 1
+    link_health_dist = {}
+    for l in links_all:
+        link_health_dist[l.status] = link_health_dist.get(l.status, 0) + 1
+
+    in_transit = sum(
+        p.status in {"CREATED", "QUEUED", "IN_PROGRESS", "HOP_ARRIVED", "PROCESSING", "FORWARDED"}
+        for p in packets
+    )
+    failed_pkts = sum(p.status == "FAILED" for p in packets)
+    dropped_pkts = sum(p.status == "DROPPED" for p in packets)
+    router_failures = sum(i.affected_component_type == "DEVICE" and "ROUTER" in i.category.upper() for i in incidents)
+    device_failures = sum(i.affected_component_type == "DEVICE" for i in incidents)
+    link_failures = sum(i.affected_component_type == "LINK" for i in incidents)
+    manual_recoveries = sum(1 for i in incidents if i.resolution and i.resolution.method == "MANUAL")
+    auto_recoveries = sum(1 for i in incidents if i.resolution and i.resolution.method == "AUTOMATIC")
+    verified_recoveries = sum(1 for i in incidents if i.status in ("RECOVERY_VERIFIED", "INCIDENT_CLOSED"))
+    failed_recoveries = sum(1 for i in incidents if i.status == "RECOVERY_FAILED")
+    recovery_durations = [i.total_recovery_ms for i in incidents if i.total_recovery_ms is not None]
+
     return jsonify(
         {
             "days": days,
             "filters": {
                 "simulation_id": simulation_id,
+                "network_id": network_id,
                 "source": source_device,
                 "destination": destination_device,
                 "protocol": protocol,
@@ -3091,6 +2946,9 @@ def analytics_trends():
                 "total_packets": total_packets,
                 "delivered_packets": delivered,
                 "dropped_packets": dropped,
+                "failed_packets": failed_pkts,
+                "only_dropped_packets": dropped_pkts,
+                "in_transit_packets": in_transit,
                 "packet_delivery_ratio_pct": round(delivered / total_packets * 100, 3) if total_packets else None,
                 "packet_loss_pct": round(dropped / total_packets * 100, 3) if total_packets else None,
                 "total_bytes": total_bytes,
@@ -3104,6 +2962,38 @@ def analytics_trends():
                     for incident in incidents
                 ),
             },
+            "network_summary": {
+                "total_devices": len(devices_all),
+                "healthy_devices": sum(d.status not in FAILED_COMPONENT_STATES and d.status != "DEGRADED" for d in devices_all),
+                "degraded_devices": sum(d.status == "DEGRADED" for d in devices_all),
+                "failed_devices": sum(d.status in FAILED_COMPONENT_STATES for d in devices_all),
+                "total_links": len(links_all),
+                "healthy_links": sum(l.status not in FAILED_COMPONENT_STATES and l.administrative_state == "UP" for l in links_all),
+                "failed_links": sum(l.status in FAILED_COMPONENT_STATES or l.administrative_state != "UP" for l in links_all),
+            },
+            "simulation_summary": {
+                "total_runs": len(runs_all),
+                "completed_runs": sum(r.status == "COMPLETED" for r in runs_all),
+                "failed_runs": sum(r.status == "FAILED" for r in runs_all),
+                "stopped_runs": sum(r.status in ("CANCELLED", "STOPPING") for r in runs_all),
+                "active_runs": sum(r.status in ("QUEUED", "RUNNING", "PAUSED", "STEPPING") for r in runs_all),
+            },
+            "failure_summary": {
+                "router_failures": router_failures,
+                "device_failures": device_failures,
+                "link_failures": link_failures,
+                "total_incidents": len(incidents),
+            },
+            "recovery_summary": {
+                "manual_attempts": manual_recoveries,
+                "automatic_attempts": auto_recoveries,
+                "successful_recoveries": verified_recoveries,
+                "failed_recoveries": failed_recoveries,
+                "avg_recovery_ms": round(sum(recovery_durations) / len(recovery_durations), 3) if recovery_durations else None,
+            },
+            "device_health_distribution": device_health_dist,
+            "link_health_distribution": link_health_dist,
+            "simulation_history": [r.to_dict() for r in runs_all[:25]],
             "protocol_distribution": protocol_distribution,
             "throughput_trends": throughput_trends,
             "packet_loss_trends": loss_trends,
@@ -4476,3 +4366,299 @@ def analyst_dashboard():
             "recovery_history": [],
         }
     )
+
+
+@api_bp.get("/simulation/runs")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def list_simulation_runs():
+    limit = min(100, max(1, int(request.args.get("limit", "30"))))
+    runs = db.session.scalars(
+        select(PacketSimulationRun).order_by(PacketSimulationRun.created_at.desc()).limit(limit)
+    ).all()
+    return jsonify({"runs": [run.to_dict() for run in runs]}), 200
+
+
+@api_bp.post("/topology/devices/<int:device_database_id>/restore")
+@roles_required("ADMINISTRATOR")
+def restore_topology_device(device_database_id):
+    device = db.session.get(NetworkDevice, device_database_id)
+    if device is None:
+        return jsonify({"error": "Device not found"}), 404
+
+    device.status = "HEALTHY"
+    connected_links = db.session.scalars(
+        select(NetworkLink).where(
+            or_(
+                NetworkLink.source_id == device.device_id,
+                NetworkLink.target_id == device.device_id,
+            )
+        )
+    ).all()
+    for link in connected_links:
+        link.status = "HEALTHY"
+        link.administrative_state = "UP"
+
+    db.session.commit()
+    engine = _network_engine()
+    engine.refresh()
+    current_app.extensions["friday_active_route"] = None
+
+    restored_incidents = []
+    open_incidents = db.session.scalars(
+        select(Incident).where(
+            Incident.affected_component_type == "DEVICE",
+            Incident.affected_component_id == device.device_id,
+            Incident.status != "INCIDENT_CLOSED",
+        )
+    ).all()
+    now = utcnow()
+    for incident in open_incidents:
+        incident.status = "RECOVERY_VERIFIED"
+        incident.recovery_verified_ns = time.monotonic_ns()
+        if incident.recovery_started_ns:
+            incident.total_recovery_ms = round(
+                (incident.recovery_verified_ns - incident.recovery_started_ns) / 1_000_000,
+                3,
+            )
+        db.session.add(RecoveryVerification(
+            incident_id=incident.id,
+            check_number=1,
+            successful=True,
+            details=f"Manual administrator restoration verified for device {device.device_id}.",
+            verified_at=now,
+        ))
+        resolve_incident(incident, method="MANUAL", note=f"Device {device.device_id} manually restored.", resolved_by_id=current_user.id)
+        for alert in db.session.scalars(
+            select(Alert).where(Alert.incident_id == incident.id, Alert.status != "RESOLVED")
+        ).all():
+            alert.status = "RESOLVED"
+            alert.resolved_at = now
+        restored_incidents.append(incident.to_dict())
+
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="RESTORE_TOPOLOGY_DEVICE",
+        target_type="NETWORK_DEVICE",
+        target_id=device.device_id,
+        details=f"Restored device {device.device_id} and {len(connected_links)} connected links",
+    ))
+    db.session.commit()
+    return jsonify({
+        "device": device.to_dict(),
+        "restored_links": [link.to_dict() for link in connected_links],
+        "restored_incidents": restored_incidents,
+    }), 200
+
+
+@api_bp.get("/reports/types")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def list_report_types():
+    from .reports import REPORT_TYPES
+    return jsonify({
+        "types": [{"id": key, "name": label} for key, label in REPORT_TYPES.items()]
+    }), 200
+
+
+@api_bp.get("/reports/preview")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def preview_report():
+    from .reports import generate_report_data
+    report_type = str(request.args.get("type", "incident_history")).strip()
+    try:
+        days = min(365, max(1, int(request.args.get("days", "30"))))
+    except ValueError:
+        return jsonify({"error": "days must be an integer"}), 400
+    simulation_id = str(request.args.get("simulation_id", "")).strip() or None
+    network_id = str(request.args.get("network_id", "")).strip() or None
+    status_filter = str(request.args.get("status", "")).strip() or None
+    try:
+        report = generate_report_data(
+            report_type,
+            days=days,
+            simulation_id=simulation_id,
+            network_id=network_id,
+            status_filter=status_filter,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify(report), 200
+
+
+@api_bp.get("/reports/export")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def export_report():
+    from .reports import generate_report_data, render_report_csv, render_report_pdf
+    report_type = str(request.args.get("type", "incident_history")).strip()
+    fmt = str(request.args.get("format", "csv")).strip().lower()
+    if fmt not in {"csv", "pdf"}:
+        return jsonify({"error": "format must be csv or pdf"}), 400
+    try:
+        days = min(365, max(1, int(request.args.get("days", "30"))))
+    except ValueError:
+        return jsonify({"error": "days must be an integer"}), 400
+    simulation_id = str(request.args.get("simulation_id", "")).strip() or None
+    network_id = str(request.args.get("network_id", "")).strip() or None
+    status_filter = str(request.args.get("status", "")).strip() or None
+    try:
+        report = generate_report_data(
+            report_type,
+            days=days,
+            simulation_id=simulation_id,
+            network_id=network_id,
+            status_filter=status_filter,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+    filename = f"friday-{report_type.replace('_', '-')}.{fmt}"
+    if fmt == "pdf":
+        pdf_bytes = render_report_pdf(report)
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+    csv_text = render_report_csv(report)
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+DEFAULT_PREFERENCES = {
+    "general": {
+        "default_view": "overview",
+        "default_topology": "redundant",
+        "time_format_24h": True,
+        "date_locale": "en-IN",
+    },
+    "visualization": {
+        "show_device_labels": True,
+        "show_link_labels": True,
+        "show_grid": True,
+        "animate_packets": True,
+        "auto_orbit": False,
+        "default_fullscreen": False,
+        "node_scale": 1.2,
+    },
+    "simulation": {
+        "default_speed": 1,
+        "ultra_slow_enabled": True,
+        "default_protocol": "ICMP",
+        "default_packet_count": 1,
+        "default_ttl": 64,
+    },
+    "recovery": {
+        "mode": "AUTOMATIC",
+        "verify_connectivity": True,
+        "auto_resolve_incidents": False,
+    },
+    "notifications": {
+        "simulation_events": True,
+        "device_failures": True,
+        "link_failures": True,
+        "recovery_events": True,
+        "verification_failures": True,
+        "application_errors": True,
+    },
+}
+USER_PREFERENCES_KEY = "friday_system_preferences"
+
+
+@api_bp.get("/settings/preferences")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def get_system_preferences():
+    setting = db.session.get(SystemSetting, USER_PREFERENCES_KEY)
+    stored = {}
+    if setting and setting.value:
+        try:
+            parsed = json.loads(setting.value)
+            if isinstance(parsed, dict):
+                stored = parsed
+        except json.JSONDecodeError:
+            stored = {}
+    merged = {
+        section: {**defaults, **(stored.get(section) or {})}
+        for section, defaults in DEFAULT_PREFERENCES.items()
+    }
+    merged["recovery"]["auto_resolve_incidents"] = auto_resolve_enabled()
+    return jsonify({"preferences": merged}), 200
+
+
+@api_bp.put("/settings/preferences")
+@roles_required("ADMINISTRATOR")
+def update_system_preferences():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Preferences payload must be a JSON object"}), 400
+    current_setting = db.session.get(SystemSetting, USER_PREFERENCES_KEY)
+    current = {}
+    if current_setting and current_setting.value:
+        try:
+            current = json.loads(current_setting.value)
+        except json.JSONDecodeError:
+            current = {}
+    merged = {
+        section: {
+            **defaults,
+            **(current.get(section) or {}),
+            **(payload.get(section) if isinstance(payload.get(section), dict) else {}),
+        }
+        for section, defaults in DEFAULT_PREFERENCES.items()
+    }
+    serialized = json.dumps(merged)
+    if current_setting is None:
+        db.session.add(SystemSetting(key=USER_PREFERENCES_KEY, value=serialized))
+    else:
+        current_setting.value = serialized
+        current_setting.updated_at = utcnow()
+    if "auto_resolve_incidents" in (payload.get("recovery") or {}):
+        auto_val = bool(merged["recovery"]["auto_resolve_incidents"])
+        auto_setting = db.session.get(SystemSetting, AUTO_RESOLVE_SETTING)
+        if auto_setting is None:
+            db.session.add(SystemSetting(key=AUTO_RESOLVE_SETTING, value=str(auto_val).lower()))
+        else:
+            auto_setting.value = str(auto_val).lower()
+            auto_setting.updated_at = utcnow()
+    db.session.add(AuditLog(
+        actor_id=current_user.id,
+        action="UPDATE_SYSTEM_PREFERENCES",
+        target_type="SYSTEM_SETTING",
+        target_id=USER_PREFERENCES_KEY,
+        details="Updated persistent FRIDAY AI preferences",
+    ))
+    db.session.commit()
+    return jsonify({"preferences": merged}), 200
+
+
+@api_bp.get("/diagnostics")
+@roles_required("ADMINISTRATOR", "SECURITY_ANALYST")
+def system_diagnostics():
+    from sqlalchemy import text
+    db_connected = False
+    db_error = None
+    try:
+        db.session.execute(text("SELECT 1"))
+        db_connected = True
+    except Exception as exc:
+        db_error = str(exc)
+
+    monitoring = current_app.extensions["friday_monitoring"].status()
+    engine = current_app.extensions.get("friday_network_engine")
+    sim_manager = current_app.extensions.get("friday_simulation_manager")
+    active_runs = len(getattr(sim_manager, "_controls", {})) if sim_manager else 0
+    return jsonify({
+        "backend_status": "CONNECTED",
+        "database_connected": db_connected,
+        "database_error": db_error,
+        "monitoring_running": bool(monitoring.get("running")),
+        "monitoring_error": monitoring.get("last_error"),
+        "network_engine_ready": engine is not None and engine.graph() is not None,
+        "simulation_engine_ready": sim_manager is not None,
+        "active_simulation_workers": active_runs,
+        "network_mode": current_app.extensions.get("friday_network_mode", "SIMULATION"),
+        "active_network": _get_active_network(),
+        "app_version": "2.0.0",
+        "checked_at": utcnow().isoformat(),
+    }), 200

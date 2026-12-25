@@ -7,6 +7,7 @@ import {
   STATUS_LABEL,
   LINK_COLOR,
 } from "../topology/NetworkCommandMap";
+import { SPEED_PRESETS } from "./usePacketSimulation";
 
 /* =====================================================================
    FRIDAY AI — FAULT RECOVERY AND INTELLIGENT DEFENSE ASSISTANT
@@ -648,6 +649,8 @@ export default function App({
   onIncidentAction,
   onLoadDemoTopology,
   onRestoreLink,
+  onRestoreDevice,
+  preferences = null,
 }) {
   const reduced = useReducedMotion();
   const [collapsed, setCollapsed] = useState(false);
@@ -655,6 +658,7 @@ export default function App({
   const [sideActive, setSideActive] = useState("command");
   const [headActive, setHeadActive] = useState("command");
   const [mode, setMode] = useState(null);
+  const [mapFullscreen, setMapFullscreen] = useState(Boolean(preferences?.visualization?.default_fullscreen));
   const [selectedId, setSelectedId] = useState(null);
   const [selectedLinkId, setSelectedLinkId] = useState(null);
   const [modal, setModal] = useState(null);
@@ -840,6 +844,9 @@ export default function App({
                   </div>
                 )}
 
+                <button type="button" className="cbtn" onClick={() => setMapFullscreen((v) => !v)}>
+                  {mapFullscreen ? "Standard Dashboard" : "Immersive Command Map"}
+                </button>
                 <button type="button" className="cbtn" onClick={() => onNavigate("topology")}>
                   Demo Networks
                 </button>
@@ -875,12 +882,32 @@ export default function App({
                   onFailDevice={(deviceId) => simulation?.injectFailure({ scenario: "ROUTER_FAILURE", componentId: deviceId })}
                   onFailLink={(linkId) => simulation?.injectFailure({ scenario: "LINK_FAILURE", linkId })}
                   onRestoreLink={onRestoreLink}
+                  onRestoreDevice={onRestoreDevice}
                   onOpenDemoSelector={() => onNavigate("topology")}
+                  fullscreen={mapFullscreen}
+                  onToggleFullscreen={setMapFullscreen}
+                  showLabels={preferences?.visualization?.show_device_labels ?? true}
+                  showLinkLabels={preferences?.visualization?.show_link_labels ?? true}
+                  showGrid={preferences?.visualization?.show_grid ?? true}
+                  defaultNodeScale={preferences?.visualization?.node_scale ?? 1.2}
+                  runStats={simulation?.runStats || null}
+                  simulationStatus={simStatus}
+                  incidents={incidents}
                 />
 
                 <div className="stack">
-                  <Panel id="sec-packets" title="LIVE PACKET MONITOR" tag={`RUN: ${simStatus}`} delay={160}>
+                  <Panel id="sec-packets" title="LIVE PACKET MONITOR" tag={simulation?.visualBuffering ? `PLAYBACK · ${simulation.speed}×` : `RUN: ${simStatus}`} delay={160}>
                     <div className="packet-monitor-body">
+                      {simulation?.runStats && (
+                        <div className="live-run-stats-bar" aria-label="Current run packet statistics">
+                          <div className="live-run-stat"><span>SENT</span><b>{simulation.runStats.sent}</b></div>
+                          <div className="live-run-stat"><span>DELIVERED</span><b style={{ color: "#22f09a" }}>{simulation.runStats.delivered}</b></div>
+                          <div className="live-run-stat"><span>FAILED</span><b style={{ color: "#ff3b4e" }}>{simulation.runStats.failed}</b></div>
+                          <div className="live-run-stat"><span>DROPPED</span><b style={{ color: "#ffb020" }}>{simulation.runStats.dropped}</b></div>
+                          <div className="live-run-stat"><span>TRANSIT</span><b style={{ color: "#22e6ff" }}>{simulation.runStats.inTransit}</b></div>
+                          <div className="live-run-stat"><span>PENDING</span><b>{simulation.runStats.pending}</b></div>
+                        </div>
+                      )}
                       {simulation?.packets?.length ? (
                         <>
                           <div className="tw" style={{ maxHeight: 190, margin: 0 }}>
@@ -919,8 +946,16 @@ export default function App({
                           </div>
                           {simulation.selectedPacket && (
                             <div className="packet-mini-detail">
+                              <div><span>PACKET ID</span><b>{simulation.selectedPacket.packet_id}</b></div>
+                              <div><span>STATUS</span><b>{packetStatusLabel(simulation.selectedPacket.status)}</b></div>
+                              <div><span>CURRENT DEVICE</span><b>{simulation.packetPositions?.[simulation.selectedPacket.packet_id] || simulation.selectedPacket.completed_hops?.slice(-1)[0] || simulation.selectedPacket.source_device_id}</b></div>
                               <div><span>ROUTE</span><b>{(simulation.selectedPacket.selected_route || simulation.selectedPacket.forwarding_path || []).join(" → ") || "Unavailable"}</b></div>
+                              <div><span>HOP</span><b>{simulation.selectedPacket.current_hop ?? 0} / {(simulation.selectedPacket.selected_route || simulation.selectedPacket.forwarding_path || []).length || "—"}</b></div>
                               <div><span>LATENCY</span><b>{simulation.selectedPacket.latency_ms ?? 0} ms</b></div>
+                              <div><span>CREATED</span><b>{simulation.selectedPacket.started_at ? new Date(simulation.selectedPacket.started_at).toLocaleTimeString() : "—"}</b></div>
+                              {simulation.selectedPacket.events?.length > 0 && (
+                                <div><span>LAST EVENT</span><b>{simulation.selectedPacket.events[simulation.selectedPacket.events.length - 1].message}</b></div>
+                              )}
                               {simulation.selectedPacket.drop_reason && (
                                 <div><span>REASON</span><b style={{ color: "var(--crit)" }}>{simulation.selectedPacket.drop_reason}</b></div>
                               )}
@@ -1022,22 +1057,36 @@ export default function App({
                           Packets
                           <input type="number" min="1" max="20" value={simulation.packetCount} onChange={(e) => simulation.setPacketCount(e.target.value)} disabled={simulation.activeRun} />
                         </label>
-                        <label>
-                          Speed
-                          <select
-                            value={simulation.speed}
-                            onChange={(e) => {
-                              const nextSpeed = Number(e.target.value);
-                              if (simulation.activeRun) simulation.controlSimulation("speed", nextSpeed);
-                              else simulation.setSpeed(nextSpeed);
-                            }}
-                          >
-                            <option value="0.25">0.25×</option>
-                            <option value="0.5">0.5×</option>
-                            <option value="1">1×</option>
-                            <option value="2">2×</option>
-                            <option value="4">4×</option>
-                          </select>
+                        <label className="speed-control-group">
+                          Speed ({simulation.speed}×)
+                          <div className="speed-slider-row">
+                            <select
+                              value={simulation.speed}
+                              onChange={(e) => {
+                                const nextSpeed = Number(e.target.value);
+                                if (simulation.activeRun) simulation.controlSimulation("speed", nextSpeed);
+                                else simulation.setSpeed(nextSpeed);
+                              }}
+                            >
+                              {SPEED_PRESETS.map((preset) => (
+                                <option key={preset.value} value={preset.value}>{preset.label}</option>
+                              ))}
+                            </select>
+                            <input
+                              type="range"
+                              min="0"
+                              max={SPEED_PRESETS.length - 1}
+                              step="1"
+                              value={Math.max(0, SPEED_PRESETS.findIndex((p) => p.value === Number(simulation.speed)))}
+                              onChange={(e) => {
+                                const preset = SPEED_PRESETS[Number(e.target.value)];
+                                if (!preset) return;
+                                if (simulation.activeRun) simulation.controlSimulation("speed", preset.value);
+                                else simulation.setSpeed(preset.value);
+                              }}
+                              aria-label="Simulation speed slider"
+                            />
+                          </div>
                         </label>
 
                         <div className="sim-deck-buttons">
@@ -1046,6 +1095,7 @@ export default function App({
                           <button type="button" className="cbtn" disabled={simulation.run?.status !== "PAUSED"} onClick={() => simulation.controlSimulation("resume")}>RESUME</button>
                           <button type="button" className="cbtn" disabled={simulation.run?.status !== "PAUSED"} onClick={() => simulation.controlSimulation("step")}>STEP</button>
                           <button type="button" className="cbtn danger" disabled={!simulation.activeRun || simulation.run?.status === "STOPPING"} onClick={() => simulation.controlSimulation("stop")}>STOP</button>
+                          <button type="button" className="cbtn" disabled={!simulation.lastRequest || simulation.activeRun || busy} onClick={simulation.replaySimulation}>REPLAY</button>
                           {isAdmin && (
                             <button type="button" className="cbtn danger" disabled={simulation.running || busy} onClick={simulation.resetScenario}>RESET</button>
                           )}

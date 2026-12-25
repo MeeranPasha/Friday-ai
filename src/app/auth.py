@@ -136,3 +136,29 @@ def me():
         logout_user()
         return jsonify({"error": "Account is inactive"}), 401
     return jsonify({"user": current_user.to_dict(), "csrf_token": ensure_csrf_token()})
+
+
+@auth_bp.post("/change-password")
+@login_required
+def change_password():
+    payload = json_object()
+    current_password = payload.get("current_password", "")
+    new_password = payload.get("new_password", "")
+    if not isinstance(current_password, str) or not isinstance(new_password, str):
+        return jsonify({"error": "Current and new passwords are required"}), 400
+    if not current_user.check_password(current_password):
+        return jsonify({"error": "Current password is incorrect"}), 400
+    if len(new_password) < 8:
+        return jsonify({"error": "New password must be at least 8 characters"}), 400
+    current_user.set_password(new_password)
+    db.session.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="CHANGE_PASSWORD",
+            target_type="USER",
+            target_id=str(current_user.id),
+            details="User updated account password",
+        )
+    )
+    db.session.commit()
+    return jsonify({"message": "Password updated successfully"}), 200

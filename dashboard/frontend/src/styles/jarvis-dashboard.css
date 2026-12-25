@@ -468,3 +468,90 @@ position:relative;min-height:100vh;color:var(--txt);font-family:var(--body);font
 :where(.fr-app) .sim-deck-form{grid-template-columns:repeat(2,minmax(0,1fr))}
 :where(.fr-app) .sim-failure-box{grid-template-columns:minmax(0,1fr)}
 }
+
+/* === Immersive Fullscreen 3D Command Map & Enhanced Controls === */
+.map-panel--fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 120 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background: radial-gradient(circle at 50% 45%, #071936 0%, #020814 75%) !important;
+  border: none !important;
+}
+
+.map-panel--fullscreen .map-wrap {
+  flex: 1 1 auto !important;
+  height: calc(100vh - 48px) !important;
+  min-height: 0 !important;
+}
+
+.map-scale-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: rgba(186, 230, 253, 0.9);
+}
+
+.map-scale-ctrl input[type="range"] {
+  width: 64px;
+  accent-color: #22e6ff;
+  cursor: pointer;
+}
+
+.map-fs-stats {
+  color: #7df3ff;
+  font-weight: 600;
+}
+
+.speed-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.speed-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.speed-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: #22e6ff;
+}
+
+.live-run-stats-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.live-run-stat {
+  background: rgba(6, 22, 46, 0.72);
+  border: 1px solid rgba(34, 230, 255, 0.16);
+  border-radius: 6px;
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.live-run-stat span {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: rgba(148, 163, 184, 0.9);
+}
+
+.live-run-stat b {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: #e2f5ff;
+}

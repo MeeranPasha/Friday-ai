@@ -13,6 +13,18 @@ const TERMINAL_RUN_STATES = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 const ACTIVE_RUN_STATES = new Set(["QUEUED", "RUNNING", "PAUSED", "STEPPING", "STOPPING"]);
 const TERMINAL_PACKET_STATES = new Set(["DELIVERED", "FAILED", "DROPPED", "CANCELLED", "SUCCESS"]);
 
+export const SPEED_PRESETS = [
+  { value: 0.01, label: "0.01× · Ultra Slow" },
+  { value: 0.025, label: "0.025× · Extremely Slow" },
+  { value: 0.05, label: "0.05× · Very Slow" },
+  { value: 0.1, label: "0.1× · Slow" },
+  { value: 0.25, label: "0.25× · Reduced" },
+  { value: 0.5, label: "0.5× · Half Speed" },
+  { value: 1, label: "1× · Normal" },
+  { value: 2, label: "2× · Fast" },
+  { value: 4, label: "4× · Very Fast" },
+];
+
 export function pickDefaultEndpoints(devices = []) {
   const configured = devices.filter((d) => d.ip_address);
   const pool = configured.length >= 2 ? configured : devices;
@@ -67,6 +79,13 @@ export function usePacketSimulation({
 
   const sequenceRef = useRef(0);
   const pendingEventsRef = useRef(new Map());
+  const playbackQueueRef = useRef([]);
+  const playbackTimerRef = useRef(null);
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const runStatusRef = useRef(null);
+  runStatusRef.current = run?.status || null;
+  const [visualBuffering, setVisualBuffering] = useState(false);
   const activeSimulationIdRef = useRef(null);
   const refreshedSimulationRef = useRef(null);
   const networkEpoch = topology?.active_network?.version || topology?.version || "";
@@ -89,6 +108,12 @@ export function usePacketSimulation({
       activeSimulationIdRef.current = null;
       sequenceRef.current = 0;
       pendingEventsRef.current.clear();
+      playbackQueueRef.current = [];
+      if (playbackTimerRef.current) {
+        window.clearTimeout(playbackTimerRef.current);
+        playbackTimerRef.current = null;
+      }
+      setVisualBuffering(false);
       refreshedSimulationRef.current = null;
       setRun(null);
       setPackets([]);
@@ -235,6 +260,36 @@ export function usePacketSimulation({
     }
   }, [onError]);
 
+  const flushPlaybackQueue = useCallback(() => {
+    if (playbackTimerRef.current) return;
+    const stepNext = () => {
+      playbackTimerRef.current = null;
+      if (runStatusRef.current === "PAUSED") {
+        setVisualBuffering(playbackQueueRef.current.length > 0);
+        return;
+      }
+      const nextEvent = playbackQueueRef.current.shift();
+      if (!nextEvent) {
+        setVisualBuffering(false);
+        return;
+      }
+      applyEvent(nextEvent);
+      if (playbackQueueRef.current.length === 0) {
+        setVisualBuffering(false);
+        return;
+      }
+      setVisualBuffering(true);
+      const currentSpeed = Math.max(0.01, Number(speedRef.current) || 1);
+      const baseDelay = nextEvent.event_type === "LINK_TRANSMISSION_STARTED"
+        ? Math.min(2400, (Number(nextEvent.details?.playback_delay_ms) || 350) / currentSpeed)
+        : Math.min(450, 90 / currentSpeed);
+      playbackTimerRef.current = window.setTimeout(stepNext, Math.max(16, baseDelay));
+    };
+    if (playbackQueueRef.current.length > 0) {
+      stepNext();
+    }
+  }, [applyEvent]);
+
   const ingestEvent = useCallback((event) => {
     if (!event || event.simulation_id !== activeSimulationIdRef.current) return;
     const evNetVer = event.network_version || event.topology_version;
@@ -245,14 +300,40 @@ export function usePacketSimulation({
     if (!Number.isInteger(sequence) || sequence <= sequenceRef.current) return;
     pendingEventsRef.current.set(sequence, event);
     let nextSequence = sequenceRef.current + 1;
+    let added = false;
     while (pendingEventsRef.current.has(nextSequence)) {
       const nextEvent = pendingEventsRef.current.get(nextSequence);
       pendingEventsRef.current.delete(nextSequence);
       sequenceRef.current = nextSequence;
-      applyEvent(nextEvent);
+      if (Number(speedRef.current) < 0.5 && playbackQueueRef.current.length > 0) {
+        playbackQueueRef.current.push(nextEvent);
+        added = true;
+      } else if (Number(speedRef.current) < 0.5 && nextEvent.event_type === "LINK_TRANSMISSION_STARTED") {
+        applyEvent(nextEvent);
+        setVisualBuffering(true);
+        const currentSpeed = Math.max(0.01, Number(speedRef.current) || 1);
+        const holdMs = Math.min(2400, (Number(nextEvent.details?.playback_delay_ms) || 350) / currentSpeed);
+        if (!playbackTimerRef.current) {
+          playbackTimerRef.current = window.setTimeout(() => {
+            playbackTimerRef.current = null;
+            flushPlaybackQueue();
+          }, Math.max(16, holdMs));
+        }
+      } else {
+        applyEvent(nextEvent);
+      }
       nextSequence += 1;
     }
-  }, [applyEvent]);
+    if (added) {
+      flushPlaybackQueue();
+    }
+  }, [applyEvent, flushPlaybackQueue]);
+
+  useEffect(() => {
+    if (run?.status !== "PAUSED" && playbackQueueRef.current.length > 0) {
+      flushPlaybackQueue();
+    }
+  }, [run?.status, flushPlaybackQueue]);
 
   // Synchronize & subscribe to Socket.IO for the active simulation run
   useEffect(() => {
@@ -425,6 +506,12 @@ export function usePacketSimulation({
       activeSimulationIdRef.current = data.simulation_id;
       sequenceRef.current = 0;
       pendingEventsRef.current.clear();
+      playbackQueueRef.current = [];
+      if (playbackTimerRef.current) {
+        window.clearTimeout(playbackTimerRef.current);
+        playbackTimerRef.current = null;
+      }
+      setVisualBuffering(false);
       refreshedSimulationRef.current = null;
       setRun(data.run);
       setSimulationEvents([]);
@@ -466,6 +553,12 @@ export function usePacketSimulation({
       setRun(data.run);
       if (action === "stop") {
         setPacketAnimations({});
+        playbackQueueRef.current = [];
+        if (playbackTimerRef.current) {
+          window.clearTimeout(playbackTimerRef.current);
+          playbackTimerRef.current = null;
+        }
+        setVisualBuffering(false);
       }
     } catch (error) {
       onError?.(error.message);
@@ -597,11 +690,33 @@ export function usePacketSimulation({
     && Boolean(selectedSource?.ip_address && selectedDestination?.ip_address)
     && !activeRun;
 
+  const replaySimulation = useCallback(async () => {
+    if (!lastRequest || ACTIVE_RUN_STATES.has(run?.status)) return;
+    await startSimulation({ ...lastRequest, speed: Number(speed) });
+  }, [lastRequest, run?.status, speed, startSimulation]);
+
   // Packets belonging strictly to the currently active/displayed run for 3D map rendering
   const activeRunPackets = useMemo(
     () => (run?.simulation_id ? packets.filter((p) => p.simulation_id === run.simulation_id) : []),
     [packets, run?.simulation_id],
   );
+
+  const runStats = useMemo(() => {
+    const stats = { sent: 0, delivered: 0, failed: 0, dropped: 0, inTransit: 0, pending: 0 };
+    const seen = new Set();
+    for (const pkt of activeRunPackets) {
+      if (!pkt?.packet_id || seen.has(pkt.packet_id)) continue;
+      seen.add(pkt.packet_id);
+      stats.sent += 1;
+      const st = String(pkt.status || "").toUpperCase();
+      if (st === "DELIVERED" || st === "SUCCESS") stats.delivered += 1;
+      else if (st === "DROPPED") stats.dropped += 1;
+      else if (st === "FAILED" || st === "CANCELLED") stats.failed += 1;
+      else if (st === "CREATED" || st === "QUEUED") stats.pending += 1;
+      else stats.inTransit += 1;
+    }
+    return stats;
+  }, [activeRunPackets]);
 
   return {
     sourceId, setSourceId,
@@ -617,9 +732,11 @@ export function usePacketSimulation({
     dnsRecords, setDnsRecords,
     dhcpPool, setDhcpPool,
     running,
+    visualBuffering,
     run,
     packets,
     activeRunPackets,
+    runStats,
     selectedPacket,
     selectedPacketId, setSelectedPacketId,
     simulationEvents,
@@ -632,6 +749,7 @@ export function usePacketSimulation({
     terminalRun,
     canStart,
     startSimulation,
+    replaySimulation,
     controlSimulation,
     injectFailure,
     resetScenario,

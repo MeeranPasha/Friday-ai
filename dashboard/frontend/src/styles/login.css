@@ -364,3 +364,142 @@
     display: none;
   }
 }
+
+/* === FRIDAY AI Futuristic Entrance Enhancements === */
+.login-futuristic {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 18% 18%, rgba(34, 211, 238, 0.16), transparent 42rem),
+    radial-gradient(circle at 84% 80%, rgba(37, 99, 235, 0.18), transparent 40rem),
+    linear-gradient(160deg, #020611 0%, #050d1d 52%, #020814 100%);
+}
+
+.login-backdrop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(34, 230, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 230, 255, 0.05) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.9) 25%, transparent 80%);
+}
+
+.login-backdrop-glow {
+  position: absolute;
+  width: 680px;
+  height: 680px;
+  top: -220px;
+  left: -140px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(34, 230, 255, 0.14), transparent 68%);
+  filter: blur(24px);
+  pointer-events: none;
+}
+
+.login-layout {
+  position: relative;
+  z-index: 2;
+}
+
+.login-brand-hex {
+  fill: rgba(34, 230, 255, 0.08);
+  stroke: #22e6ff;
+  stroke-width: 2;
+}
+
+.login-brand-ring {
+  fill: none !important;
+  stroke: rgba(34, 230, 255, 0.45) !important;
+  stroke-width: 1.4 !important;
+  stroke-dasharray: 6 5;
+  transform-origin: 32px 32px;
+  animation: login-spin 18s linear infinite;
+}
+
+.login-holo-stage {
+  position: relative;
+  padding: 10px 0;
+}
+
+.login-holo-orbit {
+  fill: none;
+  stroke: rgba(34, 230, 255, 0.18);
+  stroke-width: 1.2;
+  stroke-dasharray: 8 6;
+}
+
+.login-holo-orbit.inner {
+  stroke: rgba(59, 130, 246, 0.24);
+  stroke-dasharray: 4 6;
+}
+
+.login-mesh-link {
+  fill: none;
+  stroke: url(#lg-beam);
+  stroke-width: 2.2;
+  stroke-dasharray: 6 6;
+  animation: login-flow 16s linear infinite;
+}
+
+.login-mesh-link.alt {
+  stroke: rgba(56, 189, 248, 0.48);
+}
+
+.login-mesh-link.dim {
+  stroke: rgba(34, 230, 255, 0.22);
+  stroke-dasharray: 3 6;
+  animation: none;
+}
+
+.login-packet-dot {
+  fill: #7df3ff;
+  filter: drop-shadow(0 0 8px #22e6ff);
+}
+
+.login-packet-dot.alt {
+  fill: #38bdf8;
+}
+
+.login-node-ring {
+  fill: none;
+  stroke: rgba(34, 230, 255, 0.28);
+  stroke-width: 1.2;
+}
+
+.login-node-disc {
+  fill: rgba(4, 15, 34, 0.92);
+  stroke: #22e6ff;
+  stroke-width: 1.8;
+}
+
+.login-panel {
+  border: 1px solid rgba(34, 230, 255, 0.26);
+  background: linear-gradient(165deg, rgba(7, 19, 40, 0.86), rgba(4, 11, 25, 0.92));
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(125, 243, 255, 0.16);
+}
+
+.login-button {
+  background: linear-gradient(135deg, #0ea5e9 0%, #22e6ff 100%);
+  color: #02101e;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: 0 8px 24px rgba(34, 230, 255, 0.25);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.login-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 30px rgba(34, 230, 255, 0.36);
+}
+
+@keyframes login-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes login-flow {
+  to { stroke-dashoffset: -120; }
+}

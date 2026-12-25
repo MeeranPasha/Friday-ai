@@ -492,9 +492,19 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
   onFailDevice,
   onFailLink,
   onRestoreLink,
+  onRestoreDevice,
   onSetSource,
   onSetDestination,
   onOpenDemoSelector,
+  fullscreen: controlledFullscreen,
+  onToggleFullscreen,
+  showLabels = true,
+  showLinkLabels = true,
+  showGrid = true,
+  defaultNodeScale = 1.2,
+  runStats = null,
+  simulationStatus = "IDLE",
+  incidents = [],
 }) {
   const { nodes: NODES, links: LINKS, nodeById: NODE_BY_ID, coreId } = useMemo(
     () => normalizeTopologyFor3D(topology),
@@ -505,6 +515,27 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
   const tipRef = useRef(null);
   const [orbit, setOrbit] = useState(true);
   const [backup, setBackup] = useState(true);
+  const [localFullscreen, setLocalFullscreen] = useState(false);
+  const isFullscreen = controlledFullscreen !== undefined ? controlledFullscreen : localFullscreen;
+  const toggleFullscreen = () => {
+    if (onToggleFullscreen) onToggleFullscreen(!isFullscreen);
+    else setLocalFullscreen((v) => !v);
+  };
+  const [nodeScale, setNodeScale] = useState(defaultNodeScale);
+  useEffect(() => {
+    setNodeScale(defaultNodeScale);
+  }, [defaultNodeScale]);
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        if (onToggleFullscreen) onToggleFullscreen(false);
+        else setLocalFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isFullscreen, onToggleFullscreen]);
   const [hoverId, setHoverId] = useState(null);
   const [hoverLinkId, setHoverLinkId] = useState(null);
 
@@ -534,6 +565,10 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
     packetPositions,
     selectedPacketRoute,
     coreId,
+    nodeScale,
+    showLabels,
+    showLinkLabels,
+    showGrid,
   };
   const proj = useRef({});
   const linkProj = useRef({});
@@ -558,6 +593,11 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
     packetAnimations,
     packetPositions,
     selectedPacketRoute,
+    nodeScale,
+    showLabels,
+    showLinkLabels,
+    showGrid,
+    isFullscreen,
   ]);
   useEffect(() => {
     if (mode === "backup") setBackup(true);
@@ -668,31 +708,33 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
       ctx.globalCompositeOperation = "source-over";
 
       // 3D perspective floor grid
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(34,230,255,0.16)";
-      ctx.beginPath();
-      for (let gx = -520; gx <= 520; gx += 40) {
-        const a = proj3(gx, FLOOR, -440);
-        const b = proj3(gx, FLOOR, 440);
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-      }
-      for (let gz = -440; gz <= 440; gz += 40) {
-        const a = proj3(-520, FLOOR, gz);
-        const b = proj3(520, FLOOR, gz);
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-      }
-      ctx.stroke();
-
-      [130, 260, 390].forEach((R, ri) => {
+      if (L.showGrid !== false) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(34,230,255,0.16)";
         ctx.beginPath();
-        for (let i = 0; i <= 72; i++) {
-          const a = (i / 72) * 6.2832;
-          const p = proj3(Math.cos(a) * R, FLOOR, Math.sin(a) * R);
-          if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+        for (let gx = -520; gx <= 520; gx += 40) {
+          const a = proj3(gx, FLOOR, -440);
+          const b = proj3(gx, FLOOR, 440);
+          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
         }
-        ctx.strokeStyle = `rgba(34,230,255,${0.3 - ri * 0.06})`;
+        for (let gz = -440; gz <= 440; gz += 40) {
+          const a = proj3(-520, FLOOR, gz);
+          const b = proj3(520, FLOOR, gz);
+          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        }
         ctx.stroke();
-      });
+
+        [130, 260, 390].forEach((R, ri) => {
+          ctx.beginPath();
+          for (let i = 0; i <= 72; i++) {
+            const a = (i / 72) * 6.2832;
+            const p = proj3(Math.cos(a) * R, FLOOR, Math.sin(a) * R);
+            if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+          }
+          ctx.strokeStyle = `rgba(34,230,255,${0.3 - ri * 0.06})`;
+          ctx.stroke();
+        });
+      }
 
       const sw = time * 0.7;
       for (let q = 0; q < 6; q++) {
@@ -831,7 +873,7 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
         ctx.shadowBlur = 0;
         ctx.setLineDash([]);
 
-        if ((l.status === "down" || l.status === "backup" || isSelLink) && (showAll || isConn || isSelLink)) {
+        if (L.showLinkLabels !== false && (l.status === "down" || l.status === "backup" || isSelLink) && (showAll || isConn || isSelLink)) {
           const m = pts[8];
           ctx.font = `600 ${Math.max(8, 9 * avgS)}px "JetBrains Mono",ui-monospace,monospace`;
           ctx.textAlign = "center";
@@ -871,7 +913,8 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
       order.forEach((n, idx) => {
         const p = P[n.id];
         const isCore = n.id === L.coreId;
-        const r = Math.max(isCore ? 12 : 9, (isCore ? 21 : 15.5) * p.s);
+        const scale = Number(L.nodeScale) || 1.2;
+        const r = Math.max(isCore ? 14 : 11, (isCore ? 22 : 16.5) * p.s * scale);
         const col = STATUS_COLOR[n.status] || STATUS_COLOR.unobserved;
         const rgb = STATUS_RGB[n.status] || STATUS_RGB.unobserved;
         const isSel = L.selectedId === n.id;
@@ -924,7 +967,7 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
         }
         ctx.globalAlpha = 1;
 
-        if (showAll || isSel || isHov || n.status !== "healthy" || isCore) {
+        if (L.showLabels !== false && (showAll || isSel || isHov || n.status !== "healthy" || isCore)) {
           const fs = Math.max(9.5, Math.min(12, 10.5 * p.s));
           ctx.font = `600 ${fs}px "JetBrains Mono",ui-monospace,monospace`;
           ctx.textAlign = "center";
@@ -1217,7 +1260,7 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
   const activeNetName = topology?.active_network?.name || (NODES.length ? "Persisted Topology" : "No Network Selected");
 
   return (
-    <section id="sec-map" className="panel map-panel a-map">
+    <section id="sec-map" className={`panel map-panel a-map${isFullscreen ? " map-panel--fullscreen" : ""}`}>
       <header className="pt">
         <h2>3D FRIDAY NETWORK COMMAND MAP · {activeNetName.toUpperCase()}</h2>
         <div className="pt-r">
@@ -1225,6 +1268,14 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
             <span className="sim-tag">{topology.active_network.network_id}</span>
           )}
           <span className="sim-tag">{NODES.length} DEVICES · {LINKS.length} LINKS</span>
+          <button
+            type="button"
+            className={`cbtn${isFullscreen ? " on" : ""}`}
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? "Exit fullscreen Command Map" : "Enter fullscreen Command Map"}
+          >
+            {isFullscreen ? "Exit Fullscreen" : "Immersive Fullscreen"}
+          </button>
         </div>
       </header>
       <div className="map-wrap" ref={wrapRef}>
@@ -1242,6 +1293,11 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
         />
         <div className="map-sim">
           {topology?.active_network?.network_type || "SIMULATED VIRTUAL NETWORK"} · {topology?.version ? `v${topology.version.slice(0, 8)}` : "NO TOPOLOGY"}
+          {isFullscreen && runStats && (
+            <span className="map-fs-stats">
+              {" "}· SIM: {simulationStatus} · SENT {runStats.sent} · OK {runStats.delivered} · FAIL {runStats.failed + runStats.dropped}
+            </span>
+          )}
         </div>
 
         {!loading && NODES.length === 0 && (
@@ -1264,6 +1320,23 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
           <div className="cdiv" />
           <button type="button" className={`cbtn${orbit ? " on" : ""}`} onClick={() => setOrbit((v) => !v)} aria-pressed={orbit} aria-label="Toggle auto-orbit" title="Auto-orbit"><IcoSmall d={CTRL_ICONS.orbit} /></button>
           <button type="button" className={`cbtn${backup ? " on" : ""}`} onClick={() => setBackup((v) => !v)} aria-pressed={backup} aria-label="Toggle backup route highlight" title="Backup route highlight"><IcoSmall d={CTRL_ICONS.route} /></button>
+          <label className="map-scale-ctrl" title="Adjust 3D device size">
+            <span>SIZE</span>
+            <input
+              type="range"
+              min="0.8"
+              max="1.8"
+              step="0.1"
+              value={nodeScale}
+              onChange={(e) => setNodeScale(Number(e.target.value))}
+              aria-label="Adjust 3D device size"
+            />
+          </label>
+          {isFullscreen && (
+            <button type="button" className="cbtn danger" onClick={toggleFullscreen} aria-label="Exit fullscreen">
+              Exit
+            </button>
+          )}
         </div>
 
         <div className="map-leg" aria-label="Network health legend">
@@ -1322,7 +1395,15 @@ export const NetworkCommandMap = memo(function NetworkCommandMap({
               {onFailDevice && sel.type === "router" && sel.status !== "failed" && (
                 <button type="button" className="vbtn danger" disabled={busy} onClick={() => onFailDevice(sel.id)}>Fail Router</button>
               )}
+              {isAdmin && onRestoreDevice && sel.status === "failed" && sel.raw?.id && (
+                <button type="button" className="vbtn" disabled={busy} onClick={() => onRestoreDevice(sel.raw.id)}>Restore Device</button>
+              )}
             </div>
+            {incidents.filter((i) => i.affected_component_id === sel.id && i.status !== "INCIDENT_CLOSED").length > 0 && (
+              <div className="dev-note crit">
+                Active incident #{incidents.find((i) => i.affected_component_id === sel.id && i.status !== "INCIDENT_CLOSED").id} ({incidents.find((i) => i.affected_component_id === sel.id && i.status !== "INCIDENT_CLOSED").status})
+              </div>
+            )}
             <div className="dev-sub">CONNECTED LINKS ({selLinks.length})</div>
             <ul>
               {selLinks.map((l) => {

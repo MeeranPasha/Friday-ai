@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../../auth/AuthContext";
 import { NetworkCommandMap } from "../topology/NetworkCommandMap";
-import { usePacketSimulation } from "./usePacketSimulation";
+import { usePacketSimulation, SPEED_PRESETS } from "./usePacketSimulation";
 import "../../styles/packet-simulation.css";
 
 function formatTime(value) {
@@ -182,11 +182,9 @@ export default function PacketSimulationView({
               else sim.setSpeed(nextSpeed);
             }}
           >
-            <option value="0.25">0.25×</option>
-            <option value="0.5">0.5×</option>
-            <option value="1">1×</option>
-            <option value="2">2×</option>
-            <option value="4">4×</option>
+            {SPEED_PRESETS.map((preset) => (
+              <option key={preset.value} value={preset.value}>{preset.label}</option>
+            ))}
           </select>
         </label>
         <div className="packet-simulation-actions">
@@ -195,6 +193,7 @@ export default function PacketSimulationView({
           <button type="button" className="secondary" disabled={sim.run?.status !== "PAUSED"} onClick={() => sim.controlSimulation("resume")}>Resume</button>
           <button type="button" className="secondary" disabled={sim.run?.status !== "PAUSED"} onClick={() => sim.controlSimulation("step")}>Step event</button>
           <button type="button" className="secondary danger" disabled={!sim.activeRun || sim.run?.status === "STOPPING"} onClick={() => sim.controlSimulation("stop")}>Stop</button>
+          <button type="button" className="secondary" disabled={!sim.lastRequest || sim.activeRun || busy} onClick={sim.replaySimulation}>Replay</button>
           {isAdmin && (
             <button type="button" className="danger" disabled={sim.running || busy} onClick={sim.resetScenario}>Reset scenario</button>
           )}

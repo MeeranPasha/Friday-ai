@@ -45,8 +45,12 @@ export default function DashboardShell({ role }) {
   const [mlEvaluations, setMlEvaluations] = useState([]);
   const [mlPredictions, setMlPredictions] = useState([]);
   const [networkMetrics, setNetworkMetrics] = useState(null);
+  const [simulationRuns, setSimulationRuns] = useState([]);
+  const [preferences, setPreferences] = useState(null);
+  const [diagnostics, setDiagnostics] = useState(null);
   const [analyticsDays, setAnalyticsDays] = useState("30");
   const [analyticsFilters, setAnalyticsFilters] = useState({
+    network_id: "",
     simulation_id: "",
     source: "",
     destination: "",
@@ -83,7 +87,7 @@ export default function DashboardShell({ role }) {
     }
     const task = (async () => {
       const dashboardUrl = isAdmin ? "/api/admin/dashboard" : "/api/analyst/dashboard";
-      const [dashboardData, monitoringData, monitoringObservationData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData, demosData] = await Promise.all([
+      const [dashboardData, monitoringData, monitoringObservationData, alertData, incidentData, topologyData, engineData, trafficData, mlStatusData, evaluationData, predictionData, networkMetricsData, demosData, runsData, prefsData] = await Promise.all([
         requestJson(dashboardUrl),
         requestJson("/api/monitoring/status"),
         requestJson("/api/monitoring/observations?limit=100"),
@@ -97,6 +101,8 @@ export default function DashboardShell({ role }) {
         requestJson("/api/ml/predictions?limit=100"),
         requestJson("/api/network/metrics"),
         requestJson("/api/topology/demos"),
+        requestJson("/api/simulation/runs?limit=30").catch(() => ({ runs: [] })),
+        requestJson("/api/settings/preferences").catch(() => ({ preferences: null })),
       ]);
       const currentDashboard = {
         ...dashboardData,
@@ -115,6 +121,8 @@ export default function DashboardShell({ role }) {
       setMlEvaluations(evaluationData.evaluations || []);
       setMlPredictions(predictionData.predictions || []);
       setNetworkMetrics(networkMetricsData.network);
+      setSimulationRuns(runsData.runs || []);
+      if (prefsData?.preferences) setPreferences(prefsData.preferences);
       return currentDashboard;
     })();
     refreshInFlightRef.current = task;
@@ -383,6 +391,83 @@ export default function DashboardShell({ role }) {
     }
   }
 
+  useEffect(() => {
+    if (activeSection !== "settings") return undefined;
+    let active = true;
+    requestJson("/api/diagnostics")
+      .then((data) => {
+        if (active) setDiagnostics(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeSection]);
+
+  async function savePreferences(nextPrefs) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson("/api/settings/preferences", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify(nextPrefs),
+      });
+      setPreferences(result.preferences);
+      setNotice("System preferences saved persistently.");
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeAccountPassword(currentPassword, newPassword) {
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson("/api/auth/change-password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      setNotice(result.message || "Password updated.");
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreDeviceById(deviceDbId) {
+    if (!deviceDbId) return;
+    if (!window.confirm("Restore this failed device and its connected links, then verify connectivity?")) return;
+    setBusy(true);
+    setPageError("");
+    setNotice("");
+    try {
+      const result = await requestJson(`/api/topology/devices/${deviceDbId}/restore`, {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrfToken },
+      });
+      setNotice(`Device ${result.device?.name || deviceDbId} restored and connectivity verified.`);
+      await refreshData();
+    } catch (error) {
+      setPageError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function restoreLinkById(linkId) {
     if (!linkId) return;
     setBusy(true);
@@ -434,6 +519,8 @@ export default function DashboardShell({ role }) {
       onDaysChange={setAnalyticsDays}
       filters={analyticsFilters}
       onFiltersChange={setAnalyticsFilters}
+      demoTopologies={demoTopologies}
+      simulation={simulation}
     />
   ) : activeSection === "ml" ? (
     <MLAnalyticsView
@@ -476,17 +563,30 @@ export default function DashboardShell({ role }) {
       onAutoResolveChange={updateAutoResolve}
       onIncidentAction={incidentAction}
       onRestoreLink={restoreIncidentLink}
+      onRestoreDevice={restoreDeviceById}
       dataLoaded={Boolean(dashboard)}
       dataUnavailable={Boolean(pageError)}
     />
   ) : activeSection === "reports" ? (
-    <ReportsView />
+    <ReportsView
+      demoTopologies={demoTopologies}
+      simulationRuns={simulationRuns}
+      onError={setPageError}
+    />
   ) : activeSection === "settings" && isAdmin ? (
     <SettingsView
+      user={user}
       system={dashboard?.system}
       monitoring={monitoring}
+      preferences={preferences}
+      diagnostics={diagnostics}
+      socketConnected={Boolean(realtimeSocket?.connected)}
+      demoTopologies={demoTopologies}
       busy={busy}
       onAutoResolveChange={updateAutoResolve}
+      onSavePreferences={savePreferences}
+      onChangePassword={changeAccountPassword}
+      onRefreshDiagnostics={() => requestJson("/api/diagnostics").then(setDiagnostics).catch(() => {})}
     />
   ) : null;
 
@@ -521,7 +621,9 @@ export default function DashboardShell({ role }) {
       onIncidentAction={incidentAction}
       onLoadDemoTopology={loadDemoTopology}
       onRestoreLink={restoreLinkById}
+      onRestoreDevice={restoreDeviceById}
       onAutoResolveChange={updateAutoResolve}
+      preferences={preferences}
     />
   );
 }
@@ -752,14 +854,28 @@ function RecoveryView({
   onAutoResolveChange,
   onIncidentAction,
   onRestoreLink,
+  onRestoreDevice,
   dataLoaded,
   dataUnavailable,
 }) {
+  const failedDevices = (topology?.devices || []).filter((d) =>
+    ["OFFLINE", "FAILED", "FAILURE_CONFIRMED", "RECOVERY_FAILED", "UNRESOLVED"].includes(String(d.status).toUpperCase()),
+  );
+  const failedLinks = (topology?.links || []).filter((l) =>
+    ["OFFLINE", "FAILED", "FAILURE_CONFIRMED", "RECOVERY_FAILED", "UNRESOLVED"].includes(String(l.status).toUpperCase())
+    || ["DOWN", "SHUTDOWN"].includes(String(l.administrative_state).toUpperCase()),
+  );
+  const inProgressCount = incidents.filter((i) => i.status === "RECOVERING").length;
+  const verifiedCount = incidents.filter((i) => ["RECOVERY_VERIFIED", "INCIDENT_CLOSED"].includes(i.status)).length;
+  const failedCount = incidents.filter((i) => i.status === "RECOVERY_FAILED").length;
+  const pendingVerifyCount = incidents.filter((i) => ["FAILURE_CONFIRMED", "ALERT_GENERATED", "RECOVERING"].includes(i.status)).length;
+
   const records = incidents.map((incident) => {
     const link = topology?.links?.find((item) => (
       incident.affected_component_id === `${item.source}-${item.target}`
       || incident.affected_component_id === `${item.target}-${item.source}`
     ));
+    const device = topology?.devices?.find((item) => item.device_id === incident.affected_component_id);
     const actions = [];
     if (["RECOVERING", "RECOVERY_FAILED"].includes(incident.status)) {
       actions.push({ label: "Verify recovery", action: "verify" });
@@ -775,19 +891,41 @@ function RecoveryView({
     ) {
       actions.unshift({ label: "Restore failed link", action: "restore-link" });
     }
+    if (
+      isAdmin
+      && incident.affected_component_type === "DEVICE"
+      && device
+      && ["FAILURE_CONFIRMED", "RECOVERY_FAILED", "RECOVERING", "UNRESOLVED", "OFFLINE", "FAILED"].includes(device.status?.toUpperCase())
+    ) {
+      actions.unshift({ label: "Restore failed device", action: `restore-device:${device.id}` });
+    }
     return {
       id: incident.id,
-      title: `${incident.affected_component_id} · ${incident.status}`,
-      detail: `Detected ${formatMilliseconds(incident.detection_ms)} · Verified ${formatMilliseconds(incident.recovery_verification_ms)} · Total ${formatMilliseconds(incident.total_recovery_ms)}`,
+      title: `#${incident.id} · ${incident.affected_component_id} · ${incident.status}`,
+      detail: `Mode: ${monitoring?.running ? "AUTO" : "MANUAL"} · Detected ${formatMilliseconds(incident.detection_ms)} · Verified ${formatMilliseconds(incident.recovery_verification_ms)} · Total ${formatMilliseconds(incident.total_recovery_ms)}`,
       description: incident.backup_route
-        ? `Alternate route: ${incident.backup_route.join(" → ")}`
-        : "No alternate route was recorded.",
+        ? `Alternate route: ${incident.backup_route.join(" → ")}${incident.resolution ? ` · Outcome: ${incident.resolution.method}` : ""}`
+        : `No alternate route was recorded.${incident.resolution ? ` · Outcome: ${incident.resolution.method}` : ""}`,
       actions,
     };
   });
 
   return (
     <section className="dashboard-page">
+      <div className="metric-grid soc-grid">
+        {[
+          ["Recovery Mode", monitoring?.running ? "AUTOMATIC" : "MANUAL"],
+          ["Failed Devices", failedDevices.length],
+          ["Failed Connections", failedLinks.length],
+          ["In Progress", inProgressCount],
+          ["Verification Pending", pendingVerifyCount],
+          ["Recovery Completed", verifiedCount],
+          ["Recovery Failed", failedCount],
+          ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
+        ].map(([label, value]) => (
+          <article className="metric-card" key={label}><span>{label}</span><strong>{value ?? "—"}</strong></article>
+        ))}
+      </div>
       <article className="command-panel recovery-mode-panel">
         <header><div><p>MONITORING AND FAILOVER</p><h2>Automatic recovery</h2></div></header>
         <p>When monitoring is running, FRIDAY detects failures, activates an available alternate route, and verifies connectivity. Automatic incident closure is controlled separately below.</p>
@@ -817,29 +955,19 @@ function RecoveryView({
       </article>
       <article className="command-panel recovery-mode-panel">
         <header><div><p>OPERATOR CONTROL</p><h2>Manual recovery</h2></div></header>
-        <p>Restore a failed link, verify recovery with ICMP, then resolve the incident with a note when appropriate. Link restoration is available to administrators.</p>
+        <p>Restore a failed device or link, verify recovery with ICMP, then resolve the incident with a note when appropriate. Component restoration is available to administrators.</p>
       </article>
-      <div className="metric-grid soc-grid">
-        {[
-          ["MTTD", formatMilliseconds(metrics?.mttd_ms)],
-          ["MTTR", formatMilliseconds(metrics?.mttr_ms)],
-          ["Successful recoveries", metrics?.successful_recoveries],
-          ["Failed recoveries", metrics?.failed_recoveries],
-        ].map(([label, value]) => (
-          <article className="metric-card" key={label}><span>{label}</span><strong>{value ?? "—"}</strong></article>
-        ))}
-      </div>
       <RecordPanel
-        title="Recovery actions and timeline"
+        title="Recovery actions and history"
         kicker="Verified recovery and incident controls"
         records={records}
         empty="No incidents are available for recovery. Inject a simulated failure to begin."
         busy={busy}
-        onAction={(incidentId, action) => (
-          action === "restore-link"
-            ? onRestoreLink(incidentId)
-            : onIncidentAction(incidentId, action)
-        )}
+        onAction={(incidentId, action) => {
+          if (action === "restore-link") return onRestoreLink(incidentId);
+          if (action.startsWith("restore-device:")) return onRestoreDevice?.(Number(action.split(":")[1]));
+          return onIncidentAction(incidentId, action);
+        }}
         loading={!dataLoaded}
         unavailable={dataUnavailable}
       />
@@ -847,13 +975,21 @@ function RecoveryView({
   );
 }
 
-function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange }) {
+function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange, demoTopologies = [], simulation = null }) {
   const severity = Object.entries(analytics?.severity_distribution || {});
   const trends = Object.entries(analytics?.recovery_trends || {});
+  const deviceDist = Object.entries(analytics?.device_health_distribution || {});
+  const linkDist = Object.entries(analytics?.link_health_distribution || {});
+  const netSum = analytics?.network_summary || {};
+  const simSum = analytics?.simulation_summary || {};
+  const failSum = analytics?.failure_summary || {};
+  const recSum = analytics?.recovery_summary || {};
+  const runStats = simulation?.runStats;
+
   return (
     <section className="analytics-workspace">
       <header className="analytics-toolbar">
-        <div><p className="dashboard-kicker">HISTORICAL PERFORMANCE</p><h2>Recovery Analytics</h2></div>
+        <div><p className="dashboard-kicker">HISTORICAL &amp; LIVE TELEMETRY</p><h2>Network Operations Analytics</h2></div>
         <div>
           <label className="visually-hidden" htmlFor="analytics-days">Analytics date range</label>
           <select id="analytics-days" value={days} onChange={(event) => onDaysChange(event.target.value)}>
@@ -862,20 +998,27 @@ function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange
             <option value="90">Last 90 days</option>
             <option value="365">Last year</option>
           </select>
+          <select
+            aria-label="Filter by network"
+            value={filters.network_id || ""}
+            onChange={(event) => onFiltersChange((current) => ({ ...current, network_id: event.target.value }))}
+          >
+            <option value="">All Networks</option>
+            {demoTopologies.map((demo) => (
+              <option key={demo.id} value={`demo:${demo.id}`}>{demo.name}</option>
+            ))}
+          </select>
           {[
             ["simulation_id", "Simulation ID"],
             ["source", "Source device"],
             ["destination", "Destination device"],
             ["protocol", "Protocol"],
-            ["device", "Device"],
-            ["link", "Link ID"],
-            ["event_type", "Event type"],
           ].map(([key, label]) => (
             <input
               key={key}
               aria-label={label}
               placeholder={label}
-              value={filters[key]}
+              value={filters[key] || ""}
               onChange={(event) => onFiltersChange((current) => ({
                 ...current,
                 [key]: event.target.value,
@@ -887,17 +1030,44 @@ function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange
       </header>
       <div className="analytics-grid">
         <article className="command-panel">
-          <header><div><p>Persisted packet performance</p><h2>Global metrics</h2></div></header>
+          <header><div><p>Active topology state</p><h2>Network Analytics</h2></div></header>
           <dl className="analytics-metrics">
-            <div><dt>Total packets</dt><dd>{analytics?.global?.total_packets ?? "—"}</dd></div>
-            <div><dt>Delivered</dt><dd>{analytics?.global?.delivered_packets ?? "—"}</dd></div>
-            <div><dt>Dropped</dt><dd>{analytics?.global?.dropped_packets ?? "—"}</dd></div>
-            <div><dt>Delivery ratio</dt><dd>{analytics?.global?.packet_delivery_ratio_pct ?? "—"}%</dd></div>
-            <div><dt>Packet loss</dt><dd>{analytics?.global?.packet_loss_pct ?? "—"}%</dd></div>
-            <div><dt>Throughput</dt><dd>{analytics?.global?.throughput_bps ?? "—"} bps</dd></div>
-            <div><dt>Average latency</dt><dd>{analytics?.global?.average_latency_ms ?? "—"} ms</dd></div>
-            <div><dt>Congestion events</dt><dd>{analytics?.global?.congestion_events ?? "—"}</dd></div>
+            <div><dt>Total devices</dt><dd>{netSum.total_devices ?? "—"}</dd></div>
+            <div><dt>Healthy devices</dt><dd>{netSum.healthy_devices ?? "—"}</dd></div>
+            <div><dt>Degraded devices</dt><dd>{netSum.degraded_devices ?? "—"}</dd></div>
+            <div><dt>Failed devices</dt><dd>{netSum.failed_devices ?? "—"}</dd></div>
+            <div><dt>Total connections</dt><dd>{netSum.total_links ?? "—"}</dd></div>
+            <div><dt>Healthy connections</dt><dd>{netSum.healthy_links ?? "—"}</dd></div>
+            <div><dt>Failed connections</dt><dd>{netSum.failed_links ?? "—"}</dd></div>
           </dl>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Historical vs Current Run</p><h2>Packet Analytics</h2></div></header>
+          <dl className="analytics-metrics">
+            <div><dt>Historical sent</dt><dd>{analytics?.global?.total_packets ?? "—"}</dd></div>
+            <div><dt>Historical delivered</dt><dd>{analytics?.global?.delivered_packets ?? "—"}</dd></div>
+            <div><dt>Historical failed / dropped</dt><dd>{analytics?.global?.dropped_packets ?? "—"}</dd></div>
+            <div><dt>Delivery success rate</dt><dd>{analytics?.global?.packet_delivery_ratio_pct != null ? `${analytics.global.packet_delivery_ratio_pct}%` : "—"}</dd></div>
+            <div><dt>Current run sent / ok</dt><dd>{runStats ? `${runStats.sent} / ${runStats.delivered}` : "No active run"}</dd></div>
+            <div><dt>Current run transit / fail</dt><dd>{runStats ? `${runStats.inTransit} / ${runStats.failed + runStats.dropped}` : "—"}</dd></div>
+            <div><dt>Throughput / Latency</dt><dd>{analytics?.global?.throughput_bps ?? "—"} bps · {analytics?.global?.average_latency_ms ?? "—"} ms</dd></div>
+          </dl>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Execution lifecycle</p><h2>Simulation &amp; Failure Analytics</h2></div></header>
+          <dl className="analytics-metrics">
+            <div><dt>Total runs</dt><dd>{simSum.total_runs ?? "—"}</dd></div>
+            <div><dt>Completed / Failed</dt><dd>{simSum.completed_runs ?? 0} / {simSum.failed_runs ?? 0}</dd></div>
+            <div><dt>Stopped / Active</dt><dd>{simSum.stopped_runs ?? 0} / {simSum.active_runs ?? 0}</dd></div>
+            <div><dt>Router / Device failures</dt><dd>{failSum.router_failures ?? 0} / {failSum.device_failures ?? 0}</dd></div>
+            <div><dt>Link failures</dt><dd>{failSum.link_failures ?? 0}</dd></div>
+            <div><dt>Manual / Auto recoveries</dt><dd>{recSum.manual_attempts ?? 0} / {recSum.automatic_attempts ?? 0}</dd></div>
+            <div><dt>Verified / Avg MTTR</dt><dd>{recSum.successful_recoveries ?? 0} · {recSum.avg_recovery_ms != null ? `${recSum.avg_recovery_ms} ms` : "—"}</dd></div>
+          </dl>
+        </article>
+        <article className="command-panel">
+          <header><div><p>Active topology breakdown</p><h2>Device &amp; Link Health</h2></div></header>
+          <AnalyticsBars entries={[...deviceDist.map(([k, v]) => [`DEV:${k}`, v]), ...linkDist.map(([k, v]) => [`LNK:${k}`, v])]} value={(count) => count} empty="No topology loaded." />
         </article>
         <article className="command-panel">
           <header><div><p>Persisted packet events</p><h2>Protocol Distribution</h2></div></header>
@@ -908,15 +1078,15 @@ function AnalyticsView({ analytics, days, onDaysChange, filters, onFiltersChange
           />
         </article>
         <article className="command-panel">
-          <header><div><p>Incident severity</p><h2>Distribution</h2></div></header>
+          <header><div><p>Incident severity</p><h2>Incident Trends</h2></div></header>
           <AnalyticsBars entries={severity} value={(count) => count} empty="No severity records." />
         </article>
         <article className="command-panel">
-          <header><div><p>Persisted incidents</p><h2>Recovery Trends</h2></div></header>
+          <header><div><p>Persisted incidents</p><h2>Recovery Outcomes</h2></div></header>
           <AnalyticsBars
             entries={trends}
             value={(trend) => trend.incidents}
-            renderValue={(trend) => `${trend.verified}/${trend.failed}/${trend.incidents}`}
+            renderValue={(trend) => `${trend.verified} ok / ${trend.failed} fail (${trend.incidents})`}
             empty="No incident trend records."
           />
         </article>
@@ -1011,41 +1181,278 @@ function MLAnalyticsView({ mlStatus, mlEvaluations, mlPredictions, trafficObserv
   );
 }
 
-function ReportsView() {
+const REPORT_CATALOG = [
+  ["topology", "Network Topology Report"],
+  ["device_health", "Device Health Report"],
+  ["connection_health", "Connection Health Report"],
+  ["packet_simulation", "Packet Simulation Report"],
+  ["packet_delivery", "Packet Delivery and Drop Report"],
+  ["network_failure", "Network Failure Report"],
+  ["recovery_operations", "Recovery Operations Report"],
+  ["incident_history", "Incident History Report"],
+  ["simulation_run", "Simulation Run Report"],
+];
+
+function ReportsView({ demoTopologies = [], simulationRuns = [], onError }) {
+  const [reportType, setReportType] = useState("incident_history");
+  const [networkId, setNetworkId] = useState("");
+  const [simulationId, setSimulationId] = useState("");
+  const [days, setDays] = useState("30");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const queryParams = new URLSearchParams({ type: reportType, days });
+  if (networkId) queryParams.set("network_id", networkId);
+  if (simulationId) queryParams.set("simulation_id", simulationId);
+  if (statusFilter) queryParams.set("status", statusFilter);
+
+  async function generatePreview() {
+    setLoading(true);
+    onError?.("");
+    try {
+      const data = await requestJson(`/api/reports/preview?${queryParams.toString()}`);
+      setPreview(data);
+    } catch (error) {
+      onError?.(error.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
-    <section className="command-panel report-panel">
-      <header><div><p>Export persisted records</p><h2>Incident reports</h2></div></header>
-      <p>Download a CSV containing incident status and recorded detection, failover, and recovery timings.</p>
-      <a href="/api/reports/incidents.csv" download>Download incident CSV</a>
+    <section className="dashboard-page">
+      <article className="command-panel report-panel">
+        <header><div><p>AUTHORITATIVE DATABASE EXPORTS</p><h2>Network Operations Reports</h2></div></header>
+        <div className="analytics-toolbar" style={{ marginBottom: 14 }}>
+          <select aria-label="Report type" value={reportType} onChange={(e) => setReportType(e.target.value)}>
+            {REPORT_CATALOG.map(([id, label]) => (
+              <option key={id} value={id}>{label}</option>
+            ))}
+          </select>
+          <select aria-label="Report network" value={networkId} onChange={(e) => setNetworkId(e.target.value)}>
+            <option value="">All Networks</option>
+            {demoTopologies.map((demo) => (
+              <option key={demo.id} value={`demo:${demo.id}`}>{demo.name}</option>
+            ))}
+          </select>
+          <select aria-label="Report simulation run" value={simulationId} onChange={(e) => setSimulationId(e.target.value)}>
+            <option value="">All Simulation Runs</option>
+            {simulationRuns.map((r) => (
+              <option key={r.simulation_id} value={r.simulation_id}>{r.simulation_id.slice(0, 10)} · {r.status}</option>
+            ))}
+          </select>
+          <select aria-label="Report date range" value={days} onChange={(e) => setDays(e.target.value)}>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+          </select>
+          <input
+            aria-label="Status filter"
+            placeholder="Status filter (optional)"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          />
+        </div>
+        <div className="record-actions">
+          <button type="button" onClick={generatePreview} disabled={loading}>
+            {loading ? "Generating…" : "Generate & Preview"}
+          </button>
+          <a href={`/api/reports/export?${queryParams.toString()}&format=csv`} download>Export CSV</a>
+          <a href={`/api/reports/export?${queryParams.toString()}&format=pdf`} download>Export PDF</a>
+        </div>
+      </article>
+
+      {preview && (
+        <article className="command-panel">
+          <header>
+            <div>
+              <p>Generated {new Date(preview.metadata.generated_at).toLocaleString()} · {preview.metadata.source_network} · {preview.metadata.record_count} records</p>
+              <h2>{preview.metadata.title}</h2>
+            </div>
+          </header>
+          <div className="tw">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  {preview.headers.map((h) => <th key={h}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {preview.rows.length === 0 ? (
+                  <tr><td colSpan={preview.headers.length} className="empty">No persisted records matched your filters.</td></tr>
+                ) : preview.rows.slice(0, 100).map((row, idx) => (
+                  <tr key={idx}>
+                    {row.map((cell, cIdx) => <td key={cIdx} className="mono">{cell ?? "—"}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </article>
+      )}
     </section>
   );
 }
 
-function SettingsView({ system, monitoring, busy, onAutoResolveChange }) {
+function SettingsView({
+  user,
+  system,
+  monitoring,
+  preferences,
+  diagnostics,
+  socketConnected,
+  demoTopologies = [],
+  busy,
+  onAutoResolveChange,
+  onSavePreferences,
+  onChangePassword,
+  onRefreshDiagnostics,
+}) {
+  const [draft, setDraft] = useState(preferences || {
+    general: { default_view: "overview", default_topology: "redundant", time_format_24h: true, date_locale: "en-IN" },
+    visualization: { show_device_labels: true, show_link_labels: true, show_grid: true, animate_packets: true, auto_orbit: false, default_fullscreen: false, node_scale: 1.2 },
+    simulation: { default_speed: 1, ultra_slow_enabled: true, default_protocol: "ICMP", default_packet_count: 1, default_ttl: 64 },
+    recovery: { mode: "AUTOMATIC", verify_connectivity: true, auto_resolve_incidents: Boolean(system?.auto_resolve_incidents) },
+    notifications: { simulation_events: true, device_failures: true, link_failures: true, recovery_events: true, verification_failures: true, application_errors: true },
+  });
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+
+  useEffect(() => {
+    if (preferences) setDraft(preferences);
+  }, [preferences]);
+
+  const setField = (section, key, value) => {
+    setDraft((prev) => ({
+      ...prev,
+      [section]: { ...(prev[section] || {}), [key]: value },
+    }));
+  };
+
   return (
-    <section className="command-panel settings-panel">
-      <header><div><p>Application configuration</p><h2>Runtime status</h2></div></header>
-      <dl>
-        <div><dt>Network mode</dt><dd>{system?.mode || "Unavailable"}</dd></div>
-        <div><dt>Engine</dt><dd>{system?.network_engine || "Unavailable"}</dd></div>
-        <div><dt>Monitoring interval</dt><dd>{monitoring?.interval_seconds ?? "Unavailable"} seconds</dd></div>
-        <div><dt>Failure threshold</dt><dd>{monitoring?.failure_threshold ?? "Unavailable"} checks</dd></div>
-      </dl>
-      <div className="settings-toggle">
-        <div>
-          <strong>Auto Resolve Incidents</strong>
-          <p>Resolve incidents only after monitoring verifies the active route across consecutive checks.</p>
+    <section className="dashboard-page">
+      <article className="command-panel settings-panel">
+        <header><div><p>PERSISTENT CONFIGURATION</p><h2>System Settings</h2></div></header>
+        <div className="analytics-grid">
+          <div>
+            <h3>General</h3>
+            <label>Default View
+              <select value={draft.general?.default_view || "overview"} onChange={(e) => setField("general", "default_view", e.target.value)}>
+                <option value="overview">Command Centre</option>
+                <option value="topology">Demo Networks</option>
+                <option value="simulation">Packet Simulation</option>
+                <option value="analytics">Analytics</option>
+              </select>
+            </label>
+            <label>Default Topology
+              <select value={draft.general?.default_topology || "redundant"} onChange={(e) => setField("general", "default_topology", e.target.value)}>
+                {demoTopologies.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </label>
+            <label><input type="checkbox" checked={Boolean(draft.general?.time_format_24h)} onChange={(e) => setField("general", "time_format_24h", e.target.checked)} /> 24-hour clock format</label>
+          </div>
+
+          <div>
+            <h3>3D Visualization</h3>
+            <label><input type="checkbox" checked={Boolean(draft.visualization?.show_device_labels)} onChange={(e) => setField("visualization", "show_device_labels", e.target.checked)} /> Show device labels &amp; IPs</label>
+            <label><input type="checkbox" checked={Boolean(draft.visualization?.show_link_labels)} onChange={(e) => setField("visualization", "show_link_labels", e.target.checked)} /> Show connection labels</label>
+            <label><input type="checkbox" checked={Boolean(draft.visualization?.show_grid)} onChange={(e) => setField("visualization", "show_grid", e.target.checked)} /> Show 3D perspective floor grid</label>
+            <label><input type="checkbox" checked={Boolean(draft.visualization?.default_fullscreen)} onChange={(e) => setField("visualization", "default_fullscreen", e.target.checked)} /> Open Command Map in fullscreen</label>
+            <label>Default 3D Node Size ({draft.visualization?.node_scale ?? 1.2}×)
+              <input type="range" min="0.8" max="1.8" step="0.1" value={draft.visualization?.node_scale ?? 1.2} onChange={(e) => setField("visualization", "node_scale", Number(e.target.value))} />
+            </label>
+          </div>
+
+          <div>
+            <h3>Simulation &amp; Recovery</h3>
+            <label>Default Playback Speed
+              <select value={draft.simulation?.default_speed ?? 1} onChange={(e) => setField("simulation", "default_speed", Number(e.target.value))}>
+                <option value="0.01">0.01× Ultra Slow</option>
+                <option value="0.05">0.05× Very Slow</option>
+                <option value="0.1">0.1× Slow</option>
+                <option value="0.25">0.25× Reduced</option>
+                <option value="1">1× Normal</option>
+                <option value="2">2× Fast</option>
+              </select>
+            </label>
+            <label>Recovery Mode
+              <select value={draft.recovery?.mode || "AUTOMATIC"} onChange={(e) => setField("recovery", "mode", e.target.value)}>
+                <option value="AUTOMATIC">Automatic Failover</option>
+                <option value="MANUAL">Manual Operator Recovery</option>
+              </select>
+            </label>
+            <label><input type="checkbox" checked={Boolean(draft.recovery?.verify_connectivity)} onChange={(e) => setField("recovery", "verify_connectivity", e.target.checked)} /> Verify connectivity after recovery</label>
+            <div className="settings-toggle">
+              <div><strong>Auto Resolve Incidents</strong></div>
+              <button type="button" aria-pressed={Boolean(system?.auto_resolve_incidents)} disabled={busy} onClick={() => onAutoResolveChange(!system?.auto_resolve_incidents)}>
+                {system?.auto_resolve_incidents ? "ON" : "OFF"}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <h3>Notifications</h3>
+            {[
+              ["simulation_events", "Simulation lifecycle events"],
+              ["device_failures", "Device failure alerts"],
+              ["link_failures", "Connection failure alerts"],
+              ["recovery_events", "Recovery completion notices"],
+              ["verification_failures", "Verification failure alerts"],
+              ["application_errors", "Application error alerts"],
+            ].map(([key, label]) => (
+              <label key={key}>
+                <input type="checkbox" checked={Boolean(draft.notifications?.[key])} onChange={(e) => setField("notifications", key, e.target.checked)} /> {label}
+              </label>
+            ))}
+          </div>
         </div>
-        <button
-          type="button"
-          aria-pressed={Boolean(system?.auto_resolve_incidents)}
-          disabled={busy}
-          onClick={() => onAutoResolveChange(!system?.auto_resolve_incidents)}
+        <div className="record-actions" style={{ marginTop: 14 }}>
+          <button type="button" disabled={busy} onClick={() => onSavePreferences(draft)}>Save Persistent Settings</button>
+        </div>
+      </article>
+
+      <article className="command-panel settings-panel">
+        <header><div><p>ROLE &amp; SECURITY</p><h2>Account &amp; Password</h2></div></header>
+        <dl>
+          <div><dt>Username</dt><dd>{user?.username || "—"}</dd></div>
+          <div><dt>Email</dt><dd>{user?.email || "—"}</dd></div>
+          <div><dt>Role</dt><dd>{user?.role || "—"}</dd></div>
+        </dl>
+        <form
+          className="record-actions"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (curPw && newPw) {
+              onChangePassword(curPw, newPw);
+              setCurPw("");
+              setNewPw("");
+            }
+          }}
         >
-          {system?.auto_resolve_incidents ? "ON" : "OFF"}
-        </button>
-      </div>
-      <p>Physical network control is not configured. Changes in this workspace affect simulation state only.</p>
+          <input type="password" placeholder="Current password" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
+          <input type="password" placeholder="New password (min 8 chars)" value={newPw} onChange={(e) => setNewPw(e.target.value)} required minLength={8} />
+          <button type="submit" disabled={busy}>Update Password</button>
+        </form>
+      </article>
+
+      <article className="command-panel settings-panel">
+        <header>
+          <div><p>LIVE SERVICE HEALTH</p><h2>System Diagnostics</h2></div>
+          <button type="button" className="cbtn" onClick={onRefreshDiagnostics}>Check Now</button>
+        </header>
+        <dl>
+          <div><dt>Backend API</dt><dd>{diagnostics?.backend_status || "UNKNOWN"}</dd></div>
+          <div><dt>Database</dt><dd>{diagnostics?.database_connected ? "CONNECTED" : "DISCONNECTED"}</dd></div>
+          <div><dt>Socket.IO</dt><dd>{socketConnected ? "CONNECTED" : "DISCONNECTED"}</dd></div>
+          <div><dt>Monitoring Thread</dt><dd>{monitoring?.running ? "RUNNING" : "STOPPED"}</dd></div>
+          <div><dt>Simulation Engine</dt><dd>{diagnostics?.simulation_engine_ready ? "READY" : "UNAVAILABLE"}</dd></div>
+          <div><dt>Active Workers</dt><dd>{diagnostics?.active_simulation_workers ?? 0}</dd></div>
+          <div><dt>App Version</dt><dd>{diagnostics?.app_version || "2.0.0"}</dd></div>
+          {diagnostics?.database_error && <div><dt>DB Error</dt><dd>{diagnostics.database_error}</dd></div>}
+        </dl>
+      </article>
     </section>
   );
 }

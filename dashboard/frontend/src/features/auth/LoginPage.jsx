@@ -10,20 +10,63 @@ const ROLE_ROUTES = {
 
 function NetworkIllustration() {
   return (
-    <svg className="login-network-illustration" viewBox="0 0 520 340" role="img" aria-label="Connected network devices">
-      <path d="M92 180 215 92l112 94 98-78M92 180l120 91 115-85 98 50M215 92l-3 179m115-85 98 50" />
-      <circle cx="92" cy="180" r="20" />
-      <circle cx="215" cy="92" r="24" />
-      <circle cx="327" cy="186" r="22" />
-      <circle cx="425" cy="108" r="18" />
-      <circle cx="212" cy="271" r="17" />
-      <circle cx="425" cy="236" r="19" />
-      <path className="login-network-core" d="M205 86h20v12h-20zM319 180h16v12h-16z" />
-      <text x="92" y="221" textAnchor="middle">EDGE</text>
-      <text x="215" y="137" textAnchor="middle">ROUTER</text>
-      <text x="327" y="231" textAnchor="middle">SWITCH</text>
-      <text x="425" y="148" textAnchor="middle">SERVER</text>
-    </svg>
+    <div className="login-holo-stage" aria-hidden="true">
+      <svg className="login-network-illustration" viewBox="0 0 560 360" role="img" aria-label="Connected network devices">
+        <defs>
+          <linearGradient id="lg-beam" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="rgba(34,211,238,0.15)" />
+            <stop offset="50%" stopColor="rgba(34,211,238,0.85)" />
+            <stop offset="100%" stopColor="rgba(59,130,246,0.25)" />
+          </linearGradient>
+          <radialGradient id="lg-core-glow">
+            <stop offset="0%" stopColor="rgba(34,211,238,0.55)" />
+            <stop offset="100%" stopColor="rgba(34,211,238,0)" />
+          </radialGradient>
+        </defs>
+        <circle cx="280" cy="175" r="145" fill="url(#lg-core-glow)" className="login-holo-aura" />
+        <ellipse cx="280" cy="180" rx="220" ry="96" className="login-holo-orbit" />
+        <ellipse cx="280" cy="180" rx="150" ry="62" className="login-holo-orbit inner" />
+        <path
+          id="login-mesh-1"
+          className="login-mesh-link"
+          d="M84 190 210 92 344 184 468 106"
+        />
+        <path
+          id="login-mesh-2"
+          className="login-mesh-link alt"
+          d="M84 190 212 276 344 184 466 244"
+        />
+        <path
+          className="login-mesh-link dim"
+          d="M210 92 212 276M344 184 468 106M210 92 344 184"
+        />
+        <circle r="4" className="login-packet-dot">
+          <animateMotion dur="3.6s" repeatCount="indefinite">
+            <mpath href="#login-mesh-1" />
+          </animateMotion>
+        </circle>
+        <circle r="3.5" className="login-packet-dot alt">
+          <animateMotion dur="4.4s" repeatCount="indefinite">
+            <mpath href="#login-mesh-2" />
+          </animateMotion>
+        </circle>
+        {[
+          { x: 84, y: 190, r: 19, label: "EDGE GW" },
+          { x: 210, y: 92, r: 24, label: "CORE RTR", core: true },
+          { x: 344, y: 184, r: 22, label: "DIST SW", core: true },
+          { x: 468, y: 106, r: 19, label: "APP SRV" },
+          { x: 212, y: 276, r: 18, label: "BACKUP" },
+          { x: 466, y: 244, r: 19, label: "DB NODE" },
+        ].map((node) => (
+          <g key={node.label} className="login-holo-node">
+            <circle cx={node.x} cy={node.y} r={node.r + 7} className="login-node-ring" />
+            <circle cx={node.x} cy={node.y} r={node.r} className="login-node-disc" />
+            {node.core && <circle cx={node.x} cy={node.y} r="6" className="login-network-core" />}
+            <text x={node.x} y={node.y + node.r + 18} textAnchor="middle">{node.label}</text>
+          </g>
+        ))}
+      </svg>
+    </div>
   );
 }
 
@@ -146,24 +189,27 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="login-screen">
+    <main className="login-screen login-futuristic">
+      <div className="login-backdrop-grid" aria-hidden="true" />
+      <div className="login-backdrop-glow" aria-hidden="true" />
       <div className="login-layout">
         <section className="login-brand-column" aria-label="FRIDAY AI">
           <div className="login-brand" aria-label="FRIDAY AI">
-            <svg viewBox="0 0 44 44" role="img" aria-label="FRIDAY AI">
-              <rect x="2" y="2" width="40" height="40" rx="12" />
-              <path d="M14 31V13h17M14 22h13" />
-              <circle cx="31" cy="30" r="2" />
+            <svg viewBox="0 0 64 64" role="img" aria-label="FRIDAY AI">
+              <polygon points="32,4 56,18 56,46 32,60 8,46 8,18" className="login-brand-hex" />
+              <circle cx="32" cy="32" r="18" className="login-brand-ring" />
+              <path d="M24 44V21h18M24 31.5h13" />
+              <circle cx="43" cy="41" r="3" />
             </svg>
             <span>FRIDAY <b>AI</b></span>
           </div>
           <div className="login-brand-copy">
-            <span className="login-eyebrow">NETWORK OPERATIONS PLATFORM</span>
-            <h1>Clarity across your network.</h1>
-            <p>Design network topologies, monitor simulated component health, and investigate incidents from one workspace.</p>
+            <span className="login-eyebrow">FAULT RECOVERY &amp; INTELLIGENT DEFENSE ASSISTANT</span>
+            <h1>Autonomous Network Command.</h1>
+            <p>Visualize live 3D topologies, simulate real packet flows, and execute verified manual or automatic recovery from one command center.</p>
           </div>
           <NetworkIllustration />
-          <p className="login-illustration-caption">FRIDAY’s internal network model · no external simulator required</p>
+          <p className="login-illustration-caption">10 Ready-Made Topologies · Real-Time Packet Engine · Verified Failover</p>
         </section>
 
         <section className="login-access-column" aria-label="Sign in">

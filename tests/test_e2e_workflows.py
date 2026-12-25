@@ -29,7 +29,7 @@ def test_mandatory_workflows_a_through_g(app, client):
     # Workflow A: Redundant Network load, live packet simulation, and stop/completion
     demos = client.get("/api/topology/demos", headers=headers)
     assert demos.status_code == 200
-    assert len(demos.json["demos"]) == 5
+    assert len(demos.json["demos"]) == 10
 
     loaded_red = client.post("/api/topology/demos/redundant/load", headers=headers)
     assert loaded_red.status_code == 200, loaded_red.json

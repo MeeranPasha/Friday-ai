@@ -438,6 +438,11 @@ def test_five_demo_topologies_load_as_persisted_native_topologies(client):
         "enterprise-office",
         "college-campus",
         "data-center",
+        "hospital-network",
+        "banking-network",
+        "smart-city",
+        "industrial-network",
+        "airport-network",
     ]
 
     for demo_id in ("basic-office", "redundant", "enterprise-office", "college-campus", "data-center"):
